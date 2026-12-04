@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GeoScene 追踪网络 Web 实时调用（ArcGIS JS API 4.30）</title>
+  <link rel="stylesheet" href="https://js.arcgis.com/4.30/esri/themes/dark/main.css" />
+  <script src="https://js.arcgis.com/4.30/"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body, #viewDiv { width: 100%; height: 100%; background: #0b1120; font-family: "Microsoft YaHei", sans-serif; }
+    .hud {
+      position: absolute; top: 18px; right: 18px; width: 390px;
+      background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 14px; padding: 18px 20px; color: #f1f5f9;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45); backdrop-filter: blur(10px); z-index: 20;
+    }
+    .hud h1 { font-size: 18px; font-weight: 700; margin-bottom: 6px; color: #38bdf8; }
+    .hud p.desc { font-size: 13px; color: #94a3b8; line-height: 1.55; margin-bottom: 14px; }
+    .row { display: flex; gap: 10px; margin-bottom: 12px; }
+    select, button { border-radius: 8px; font-size: 13.5px; font-family: inherit; }
+    select { flex: 1; background: #1e293b; color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.35); padding: 8px 10px; }
+    button { padding: 9px 14px; border: none; font-weight: 600; cursor: pointer; }
+    .btn-primary { background: linear-gradient(135deg, #0284c7, #06b6d4); color: #fff; flex: 1; }
+    .btn-ghost { background: rgba(51, 65, 85, 0.85); color: #e2e8f0; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+    .stat { background: rgba(30, 41, 59, 0.78); border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 10px; padding: 10px 8px; text-align: center; }
+    .stat .val { font-size: 20px; font-weight: 800; color: #34d399; }
+    .stat .lbl { font-size: 11.5px; color: #94a3b8; margin-top: 2px; }
+    pre#logBox { background: #020617; border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 10px; padding: 10px 12px; font-size: 12px; line-height: 1.5; color: #bae6fd; max-height: 185px; overflow: auto; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <div id="viewDiv"></div>
+  <div class="hud">
+    <h1>GeoScene 追踪网络 Web 实时调用</h1>
+    <p class="desc">点击地图上任意<strong>管点/管线</strong>设为起点，或点击下方按钮一键调用 <code>TraceNetworkServer/trace</code>。</p>
+    <div class="row">
+      <select id="traceTypeSelect">
+        <option value="connected">已连接追踪（Connected）</option>
+        <option value="downstream">下游追踪（Downstream）</option>
+        <option value="upstream">上游追踪（Upstream）</option>
+      </select>
+    </div>
+    <div class="row">
+      <button class="btn-primary" id="btnAutoTrace">一键执行追踪分析</button>
+      <button class="btn-ghost" id="btnClear">清除高亮</button>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="val" id="statElements">0</div><div class="lbl">命中要素</div></div>
+      <div class="stat"><div class="val" id="statLines">0</div><div class="lbl">高亮管段</div></div>
+      <div class="stat"><div class="val" id="statMs">-</div><div class="lbl">接口耗时(ms)</div></div>
+    </div>
+    <pre id="logBox">正在初始化 ArcGIS Maps SDK for JavaScript 4.30...</pre>
+  </div>
+
+  <script>
+    const logBox = document.getElementById("logBox");
+    const log = (msg) => { logBox.textContent = `${msg}\n` + logBox.textContent; };
+
+    require([
+      "esri/Map",
+      "esri/views/MapView",
+      "esri/layers/FeatureLayer",
+      "esri/layers/GraphicsLayer",
+      "esri/Graphic",
+      "esri/request"
+    ], function (Map, MapView, FeatureLayer, GraphicsLayer, Graphic, esriRequest) {
+      const highlightLayer = new GraphicsLayer({ title: "追踪高亮结果" });
+      const map = new Map({ basemap: "hybrid", layers: [highlightLayer] });
+      const view = new MapView({ container: "viewDiv", map, center: [119.3085, 26.0780], zoom: 16 });
+      let featureLayers = [];
+      let defaultStartGlobalId = null;
+
+      async function initLayers(featureServerUrl) {
+        const meta = await esriRequest(`${featureServerUrl}?f=json`, { responseType: "json" });
+        const valid = ((meta.data && meta.data.layers) || []).filter((l) => l.type === "Feature Layer" && l.id <= 1);
+        for (const info of valid) {
+          const fl = new FeatureLayer({ url: `${featureServerUrl}/${info.id}`, outFields: ["*"], popupEnabled: false });
+          map.add(fl, map.layers.length - 1);
+          featureLayers.push(fl);
+        }
+        if (featureLayers.length > 0) {
+          const lineLyr = featureLayers[1] || featureLayers[0];
+          await Promise.all([view.when(), lineLyr.when()]);
+          const extRes = await lineLyr.queryExtent();
+          if (extRes && extRes.extent) await view.goTo(extRes.extent.expand(1.45), { duration: 900 });
+          const q = await featureLayers[0].queryFeatures({ where: "1=1", outFields: ["*"], num: 1 });
+          if (q.features.length > 0) {
+            const a = q.features[0].attributes;
+            defaultStartGlobalId = a.globalid || a.GLOBALID || a.GlobalID;
+          }
+        }
+        log(`已加载 ${featureLayers.length} 个业务图层，服务就绪！`);
+      }
+
+      function renderTraceResult(data, elapsedMs) {
+        highlightLayer.removeAll();
+        const res = (data && data.traceResults) || {};
+        const elements = res.elements || [];
+        const agg = res.aggregatedGeometry || {};
+        let lineCount = 0;
+        if (agg.line && agg.line.paths) {
+          lineCount = agg.line.paths.length;
+          highlightLayer.add(new Graphic({
+            geometry: { type: "polyline", paths: agg.line.paths, spatialReference: agg.line.spatialReference },
+            symbol: { type: "simple-line", color: [56, 189, 248, 0.98], width: 6.5 }
+          }));
+        }
+        if (agg.point && agg.point.points) {
+          highlightLayer.add(new Graphic({
+            geometry: { type: "multipoint", points: agg.point.points, spatialReference: agg.point.spatialReference },
+            symbol: { type: "simple-marker", color: [251, 191, 36, 1], size: 13, outline: { color: [255, 255, 255, 1], width: 2.2 } }
+          }));
+        }
+        document.getElementById("statElements").textContent = elements.length;
+        document.getElementById("statLines").textContent = lineCount;
+        document.getElementById("statMs").textContent = elapsedMs;
+        log(`追踪完成！命中 ${elements.length} 个网络要素，高亮 ${lineCount} 条管段，耗时 ${elapsedMs}ms。`);
+      }
+
+      document.getElementById("btnClear").addEventListener("click", () => {
+        highlightLayer.removeAll();
+        document.getElementById("statElements").textContent = "0";
+        document.getElementById("statLines").textContent = "0";
+        document.getElementById("statMs").textContent = "-";
+      });
+
+      // >>> 下面现场编写追踪网络调用代码 <<<
+      const SERVICE_BASE = "https://your-geoscene-server.example.com/server/rest/services/YourRoadTraceService";
+      const TRACE_URL = SERVICE_BASE + "/TraceNetworkServer/trace";
+
+      async function runTrace(startGlobalId, isLine = false) {
+        const traceType = document.getElementById("traceTypeSelect").value;
+        const t0 = performance.now();
+        const loc = isLine
+          ? { traceLocationType: "startingPoint", globalId: startGlobalId, percentAlong: 0.5 }
+          : { traceLocationType: "startingPoint", globalId: startGlobalId };
+        const resp = await esriRequest(TRACE_URL, {
+          method: "post", responseType: "json",
+          query: {
+            f: "json", traceType,
+            traceLocations: JSON.stringify([loc]),
+            traceConfiguration: JSON.stringify({ includeBarriers: true, validateConsistency: false }),
+            resultTypes: JSON.stringify([{ type: "elements" }, { type: "aggregatedGeometry" }])
+          }
+        });
+        renderTraceResult(resp.data, Math.round(performance.now() - t0));
+      }
+
+      document.getElementById("btnAutoTrace").addEventListener("click", () => {
+        if (defaultStartGlobalId) runTrace(defaultStartGlobalId);
+      });
+      view.on("click", async (evt) => {
+        const hit = await view.hitTest(evt);
+        const r = hit.results.find((x) => x.graphic && featureLayers.includes(x.graphic.layer));
+        const gid = r && (r.graphic.attributes.globalid || r.graphic.attributes.GLOBALID);
+        if (gid) runTrace(gid, r.graphic.geometry && r.graphic.geometry.type === "polyline");
+      });
+      initLayers(SERVICE_BASE + "/FeatureServer");
+    });
+  </script>
+</body>
+</html>

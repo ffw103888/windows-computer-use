@@ -1,0 +1,45 @@
+# Python / Virtual Environments
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & Credentials (NEVER commit)
+.env
+.env.*
+*.env
+.win_cu_secrets.json
+*secret*.json
+*token*.json
+*credential*.json
+*.sde
+*.pem
+*.key
+
+# Large Media / Personal Recordings / Generated Outputs
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.docx
+demo_output*/
+pure_gui_shoot/
+audited_voice*/
+voice_ref/
+_master_build/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

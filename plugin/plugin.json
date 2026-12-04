@@ -1,0 +1,12 @@
+{
+  "name": "windows-computer-use",
+  "displayName": "Windows Computer Use",
+  "version": "0.3.1",
+  "description": "Control Windows desktop apps with DeepSeek-style persistent code execution (desktop_run_code), multi-app human-paced Demo/Video/Xiaomi MiMo Voice-Clone Narration/Word manual recording (desktop_demo), region-seeded UIA Set-of-Marks, and native WinRT OCR.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "列出当前桌面打开的所有窗口，并截取目标软件界面",
+    "打开桌面上的 GeoScene Pro 并检查当前工程界面",
+    "在当前桌面软件里批量执行一系列点击和中文输入操作"
+  ]
+}

@@ -1,0 +1,4 @@
+When operating Windows desktop applications with `windows-computer-use` MCP tools:
+- For multi-step desktop sequences with loops/conditionals/waits (3+ steps), prefer `desktop_run_code` (persistent Python `cua` object + `inspect()` selective projection) to run an entire phase in 1 round-trip; for single actions, prefer zero-image semantic tools (`desktop_click_text`, `desktop_find_text`, `desktop_wait_text`) or `element_id` grounding over blind pixel guesses.
+- When recording tutorials, SOP manuals, or demo videos, activate `desktop_demo(action="start", ...)` (or `cua.demo.start(...)`) to enable human-paced cubic Bezier cursor movement, char-by-char typing, automatic StackShot red-box numbered screenshots, `subtitles.srt`, `manual.docx`, and optional ffmpeg MP4 capture.
+- Check for `ADMIN_UIPI_BLOCKED` warnings and never attempt to bypass Windows UIPI or sandbox boundaries.

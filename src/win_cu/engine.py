@@ -1,0 +1,1277 @@
+"""Stateful DesktopEngine uniting Win32 windows, Fast UIA, Vision/SoM, Input, and Context Protection."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import time
+from typing import Any
+
+from PIL import Image
+
+from . import input_driver, ocr_engine, uia_scanner, vision, win32_api
+from .demo_recorder import DemoRecorder
+from .models import Observation, Rect, TextMatch, UIElement, WindowInfo
+
+
+class DesktopEngine:
+    """High-level Windows Desktop Computer Use engine."""
+
+    def __init__(
+        self,
+        artifact_dir: str | Path | None = None,
+        max_saved_shots: int = 30,
+    ) -> None:
+        win32_api.enable_dpi_awareness()
+        self.artifact_dir = (
+            Path(artifact_dir)
+            if artifact_dir
+            else Path(tempfile.gettempdir()) / "win_cu_shots"
+        )
+        self.artifact_dir.mkdir(parents=True, exist_ok=True)
+        self.max_saved_shots = max_saved_shots
+
+        self.last_observation: Observation | None = None
+        self._last_raw_image: Image.Image | None = None
+        self._last_elements_sig: dict[str, str] = {}
+        self.target_hwnd: int | None = None
+        self._last_scope: str = "window"
+        self.allowed_processes: set[str] = set()  # Empty means unrestricted
+        self._shot_counter = 0
+        self.demo = DemoRecorder()
+
+    # ------------------------------------------------------------------
+    # Window Discovery & Focus
+    # ------------------------------------------------------------------
+    def list_windows(
+        self,
+        process_filter: str | None = None,
+        title_filter: str | None = None,
+    ) -> list[WindowInfo]:
+        return win32_api.list_windows(
+            process_filter=process_filter, title_filter=title_filter
+        )
+
+    def resolve_window(
+        self,
+        hwnd: int | None = None,
+        title_contains: str | None = None,
+        process_name: str | None = None,
+    ) -> WindowInfo | None:
+        if hwnd:
+            return win32_api.get_window_info(hwnd)
+        if title_contains or process_name:
+            matches = win32_api.list_windows(
+                process_filter=process_name, title_filter=title_contains
+            )
+            if matches:
+                # Prefer non-minimized foreground or largest matching window
+                matches.sort(
+                    key=lambda w: (
+                        0 if w.is_foreground else 1,
+                        0 if not w.is_minimized else 1,
+                        -w.rect.area,
+                    )
+                )
+                return matches[0]
+            return None
+        if self.target_hwnd:
+            info = win32_api.get_window_info(self.target_hwnd)
+            if info and not info.is_minimized:
+                return info
+        return win32_api.get_foreground_window_info()
+
+    def manage_window(
+        self,
+        action: str = "focus",
+        hwnd: int | None = None,
+        title_contains: str | None = None,
+        process_name: str | None = None,
+        x: int | None = None,
+        y: int | None = None,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> tuple[bool, WindowInfo | None, str]:
+        win = self.resolve_window(
+            hwnd=hwnd, title_contains=title_contains, process_name=process_name
+        )
+        if not win:
+            return False, None, "No matching window found."
+
+        act = action.lower()
+        if act == "move_resize":
+            if None in (x, y, width, height):
+                return False, win, "move_resize requires x, y, width, height."
+            ok = win32_api.move_resize_window(win.hwnd, int(x), int(y), int(width), int(height))
+            win32_api.focus_window(win.hwnd, "focus")
+        else:
+            ok = win32_api.focus_window(win.hwnd, act)
+
+        time.sleep(0.15)
+        refreshed = win32_api.get_window_info(win.hwnd) or win
+        if act in ("focus", "maximize", "restore", "move_resize"):
+            self.target_hwnd = refreshed.hwnd
+        warn = (
+            " WARNING: target process is elevated (Administrator); Windows UIPI blocks input from non-elevated agents."
+            if refreshed.uipi_blocked
+            else ""
+        )
+        return ok, refreshed, f"Window action '{act}' -> {refreshed.compact_line()}{warn}"
+
+    def _check_allowlist(self, win: WindowInfo | None) -> None:
+        if not self.allowed_processes or win is None:
+            return
+        if win.process_name.lower() not in self.allowed_processes:
+            raise PermissionError(
+                f"Process '{win.process_name}' is not in allowed_processes={sorted(self.allowed_processes)}."
+            )
+
+    def _cleanup_old_shots(self) -> None:
+        files = sorted(
+            self.artifact_dir.glob("obs_*.*"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for old in files[self.max_saved_shots :]:
+            try:
+                old.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    def _resolve_capture_context(
+        self,
+        scope: str = "window",
+        hwnd: int | None = None,
+        title_contains: str | None = None,
+        process_name: str | None = None,
+        monitor_index: int = 0,
+        region: list[float] | None = None,
+        focus_first: bool = False,
+    ) -> tuple[WindowInfo | None, Rect, bool, list[tuple[int, bool]], int]:
+        """Resolve (target_window, screen_clamped_capture_rect, is_zoomed, scan_targets, popup_count)."""
+        win: WindowInfo | None = None
+        if scope == "window":
+            win = self.resolve_window(
+                hwnd=hwnd, title_contains=title_contains, process_name=process_name
+            )
+            if win and focus_first:
+                win32_api.focus_window(win.hwnd, "focus")
+                time.sleep(0.15)
+                win = win32_api.get_window_info(win.hwnd) or win
+            if win:
+                self.target_hwnd = win.hwnd
+
+        vs = win32_api.get_virtual_screen_rect()
+
+        # Determine base capture rectangle and clamp to physical virtual screen BEFORE ROI math
+        if scope == "window" and win and not win.is_minimized and win.rect.is_valid:
+            base_rect = win.rect.clip(vs)
+            if not base_rect.is_valid:
+                base_rect = win32_api.get_primary_monitor_rect()
+        elif scope == "monitor":
+            mons = win32_api.list_monitors()
+            base_rect = (
+                mons[monitor_index].rect
+                if 0 <= monitor_index < len(mons)
+                else win32_api.get_primary_monitor_rect()
+            )
+        else:
+            base_rect = win32_api.get_primary_monitor_rect()
+
+        is_zoomed = False
+        if region and len(region) == 4:
+            capture_rect = base_rect.normalized_to_subrect(
+                region[0], region[1], region[2], region[3]
+            ).clip(vs)
+            if not capture_rect.is_valid:
+                capture_rect = base_rect
+            is_zoomed = True
+        else:
+            capture_rect = base_rect
+
+        # Discover same-PID popups/menus/dialogs or Desktop icons
+        scan_targets: list[tuple[int, bool]] = []
+        popup_count = 0
+        if scope in ("screen", "monitor"):
+            desk_lv = win32_api.find_desktop_icon_hwnd()
+            if desk_lv:
+                scan_targets.append((desk_lv, False))
+            fg = win32_api.get_foreground_window_info()
+            if fg and fg.class_name not in ("Progman", "WorkerW"):
+                win = fg
+                scan_targets.insert(0, (fg.hwnd, False))
+        elif win is not None:
+            if win.class_name in ("Progman", "WorkerW"):
+                desk_lv = win32_api.find_desktop_icon_hwnd()
+                if desk_lv:
+                    scan_targets.append((desk_lv, False))
+            else:
+                pid_wins = win32_api.list_pid_windows(win.pid)
+                for pw in pid_wins:
+                    is_popup = pw.hwnd != win.hwnd
+                    if is_popup:
+                        popup_count += 1
+                        if (
+                            not is_zoomed
+                            and pw.rect.intersects(capture_rect)
+                            and pw.rect.area < base_rect.area * 0.95
+                        ):
+                            pw_clipped = pw.rect.clip(vs)
+                            if pw_clipped.is_valid:
+                                capture_rect = Rect(
+                                    min(capture_rect.left, pw_clipped.left),
+                                    min(capture_rect.top, pw_clipped.top),
+                                    max(capture_rect.right, pw_clipped.right),
+                                    max(capture_rect.bottom, pw_clipped.bottom),
+                                )
+                    scan_targets.append((pw.hwnd, is_popup))
+                if not scan_targets:
+                    scan_targets.append((win.hwnd, False))
+        else:
+            desk_lv = win32_api.find_desktop_icon_hwnd()
+            if desk_lv:
+                scan_targets.append((desk_lv, False))
+
+        # Final physical screen clamp guarantees capture_rect.size == raw_img.size (zero coordinate drift)
+        clamped = capture_rect.clip(vs)
+        if clamped.is_valid:
+            capture_rect = clamped
+        return win, capture_rect, is_zoomed, scan_targets, popup_count
+
+    # ------------------------------------------------------------------
+    # Observation (PID-aware UIA + WinRT OCR + SoM + Zoom + Frame Diff)
+    # ------------------------------------------------------------------
+    def observe(
+        self,
+        scope: str = "window",  # "window" | "screen" | "monitor"
+        hwnd: int | None = None,
+        title_contains: str | None = None,
+        process_name: str | None = None,
+        monitor_index: int = 0,
+        region: list[float] | None = None,  # [x1, y1, x2, y2] in 0..1000 relative to base capture
+        focus_first: bool = False,
+        include_uia: bool = True,
+        include_ocr: str | bool = "auto",  # "auto" | True | False
+        draw_som: bool = True,
+        draw_grid: bool = False,
+        max_elements: int = 100,
+        max_dim: int = 1280,
+        lossless: bool = False,
+        skip_if_unchanged: bool = False,
+        unchanged_threshold: float = 0.25,
+        save_clean_to: str | None = None,
+    ) -> Observation:
+        win, capture_rect, is_zoomed, scan_targets, popup_count = self._resolve_capture_context(
+            scope=scope,
+            hwnd=hwnd,
+            title_contains=title_contains,
+            process_name=process_name,
+            monitor_index=monitor_index,
+            region=region,
+            focus_first=focus_first,
+        )
+        self._last_scope = scope
+
+        if is_zoomed:
+            if not lossless:
+                lossless = True
+            max_dim = max(max_dim, 1600)
+
+        # Capture raw screenshot
+        raw_img = vision.capture_rect_image(capture_rect)
+
+        # Optional clean full-resolution screenshot export (e.g., for documentation/Word tutorials)
+        clean_note = ""
+        if save_clean_to:
+            out_path = Path(save_clean_to)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            raw_img.save(out_path, format="PNG", optimize=True)
+            clean_note = f"Clean screenshot saved: {out_path}"
+
+        # Compute frame diff against previous raw screenshot of same size/rect
+        diff_pct: float | None = None
+        unchanged = False
+        if (
+            self._last_raw_image is not None
+            and self.last_observation is not None
+            and self.last_observation.capture_rect == capture_rect
+        ):
+            diff_pct = vision.compute_image_diff(self._last_raw_image, raw_img)
+            if skip_if_unchanged and diff_pct <= unchanged_threshold:
+                unchanged = True
+
+        if unchanged and self.last_observation is not None:
+            # Reuse cached elements and avoid sending a duplicate image into context!
+            return Observation(
+                timestamp=time.time(),
+                capture_rect=capture_rect,
+                image_width=self.last_observation.image_width,
+                image_height=self.last_observation.image_height,
+                annotated_image_path=self.last_observation.annotated_image_path,
+                annotated_image_bytes=None,
+                image_format=self.last_observation.image_format,
+                target_window=win,
+                elements=self.last_observation.elements,
+                ocr_lines=self.last_observation.ocr_lines,
+                popup_count=popup_count,
+                uia_scan_ms=0,
+                ocr_scan_ms=0,
+                diff_percent=diff_pct,
+                unchanged=True,
+                is_zoomed=is_zoomed,
+                note=f"Screen unchanged (diff={diff_pct}%). Reusing previous observation.",
+            )
+
+        # Scan UIA elements (region-seeded on zoomed ROIs so deep WPF panes are reached fast)
+        elements: list[UIElement] = []
+        uia_ms = 0
+        if include_uia and scan_targets:
+            elements, uia_ms = uia_scanner.scan_hwnds(
+                scan_targets,
+                capture_rect=capture_rect,
+                max_elements=max_elements,
+                timeout_ms=(450 if is_zoomed else 750),
+                seed_from_region=is_zoomed,
+            )
+
+        # Optional / Auto WinRT OCR (triggers automatically on zoomed ROIs with sparse UIA!)
+        ocr_mode = (
+            include_ocr.lower().strip()
+            if isinstance(include_ocr, str)
+            else ("true" if include_ocr else "false")
+        )
+        should_ocr = (
+            ocr_mode in ("true", "on", "always", "yes", "1")
+            or (ocr_mode == "auto" and is_zoomed and len(elements) < 8)
+        )
+        ocr_lines: list[Any] = []
+        ocr_ms = 0
+        if should_ocr and ocr_engine.is_available():
+            try:
+                ocr_lines, ocr_ms = ocr_engine.recognize_image(raw_img, capture_rect)
+            except Exception:
+                ocr_lines, ocr_ms = [], 0
+
+        # Annotate & encode
+        annotated = vision.annotate_image(
+            raw_img=raw_img,
+            capture_rect=capture_rect,
+            elements=elements,
+            max_dim=max_dim,
+            draw_som=(draw_som and bool(elements)),
+            draw_grid=(draw_grid or (is_zoomed and len(elements) < 8)),
+        )
+        img_bytes, img_fmt = vision.encode_image(
+            annotated, fmt=("png" if lossless else "jpeg"), quality=82
+        )
+
+        self._shot_counter += 1
+        ext = "png" if img_fmt == "png" else "jpg"
+        shot_path = self.artifact_dir / f"obs_{int(time.time())}_{self._shot_counter:04d}.{ext}"
+        shot_path.write_bytes(img_bytes)
+        self._cleanup_old_shots()
+
+        obs = Observation(
+            timestamp=time.time(),
+            capture_rect=capture_rect,
+            image_width=annotated.width,
+            image_height=annotated.height,
+            annotated_image_path=str(shot_path),
+            annotated_image_bytes=img_bytes,
+            image_format=img_fmt,
+            target_window=win,
+            elements=elements,
+            ocr_lines=ocr_lines,
+            popup_count=popup_count,
+            uia_scan_ms=uia_ms,
+            ocr_scan_ms=ocr_ms,
+            diff_percent=diff_pct,
+            unchanged=False,
+            is_zoomed=is_zoomed,
+            note=clean_note,
+        )
+        self.last_observation = obs
+        self._last_raw_image = raw_img
+        return obs
+
+    def format_observation_text(
+        self,
+        obs: Observation,
+        uia_diff_only: bool = False,
+    ) -> str:
+        lines: list[str] = []
+        if obs.target_window:
+            lines.append(f"Window: {obs.target_window.compact_line()}")
+            if obs.target_window.uipi_blocked:
+                lines.append(
+                    "WARNING: Target window runs as Administrator (UIPI active) — clicks/keys from non-elevated process will be blocked."
+                )
+        lines.append(
+            f"Capture: {obs.capture_rect.width}x{obs.capture_rect.height}@{obs.capture_rect.left},{obs.capture_rect.top} "
+            f"-> image {obs.image_width}x{obs.image_height} ({obs.image_format})"
+            + (" [ZOOMED_ROI]" if obs.is_zoomed else "")
+            + (f" popups={obs.popup_count}" if obs.popup_count else "")
+            + (f" diff={obs.diff_percent}%" if obs.diff_percent is not None else "")
+            + f" uia={len(obs.elements)} ({obs.uia_scan_ms}ms)"
+            + (f" ocr={len(obs.ocr_lines)} ({obs.ocr_scan_ms}ms)" if obs.ocr_lines or obs.ocr_scan_ms else "")
+        )
+        lines.append(f"Saved: {obs.annotated_image_path}")
+        if obs.note:
+            lines.append(obs.note)
+
+        if obs.unchanged:
+            return "\n".join(lines)
+
+        current_sig = {
+            f"{e.short_type}|{e.name}|{e.automation_id}|{e.norm_center}": e.compact_line()
+            for e in obs.elements
+        }
+
+        if obs.elements:
+            if uia_diff_only and self._last_elements_sig:
+                added = [
+                    line
+                    for key, line in current_sig.items()
+                    if key not in self._last_elements_sig
+                ]
+                removed_count = sum(
+                    1 for key in self._last_elements_sig if key not in current_sig
+                )
+                lines.append(
+                    f"Elements diff (+{len(added)} / -{removed_count}, total={len(obs.elements)}):"
+                )
+                lines.extend(added[:60] if added else ["(no element changes)"])
+            else:
+                lines.append("Elements (0..1000 normalized center; click by [id] or (x,y)):")
+                for e in obs.elements:
+                    lines.append(e.compact_line())
+        elif not obs.ocr_lines:
+            lines.append(
+                "Elements: (none via UIA — likely GPU/custom canvas; use normalized 0..1000 x,y coordinates)"
+            )
+
+        if obs.ocr_lines:
+            lines.append("OCR text (0..1000 normalized center; click by (x,y) or desktop_click_text):")
+            for ol in obs.ocr_lines[:45]:
+                lines.append("  " + ol.compact_line())
+            if len(obs.ocr_lines) > 45:
+                lines.append(f"  ... (+{len(obs.ocr_lines) - 45} more lines; use desktop_find_text or narrow region)")
+
+        self._last_elements_sig = current_sig
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # Target Resolution (Element ID or Normalized 0..1000 Coords)
+    # ------------------------------------------------------------------
+    def _ensure_capture_rect(self) -> Rect:
+        if self.last_observation is not None:
+            return self.last_observation.capture_rect
+        fg = win32_api.get_foreground_window_info()
+        if fg and not fg.is_minimized and fg.rect.is_valid:
+            return fg.rect
+        return win32_api.get_primary_monitor_rect()
+
+    def resolve_point(
+        self,
+        element_id: int | None = None,
+        x: float | None = None,
+        y: float | None = None,
+    ) -> tuple[int, int, str]:
+        if element_id is not None:
+            if self.last_observation is None:
+                raise ValueError("No prior observation available; call desktop_observe first.")
+            elem = self.last_observation.element_by_id(int(element_id))
+            if elem is None:
+                raise ValueError(
+                    f"Element [{element_id}] not found in last observation (valid 1..{len(self.last_observation.elements)})."
+                )
+            px, py = elem.rect.center
+            return px, py, f"element [{elem.id}] {elem.short_type} '{elem.name}'"
+        if x is not None and y is not None:
+            rect = self._ensure_capture_rect()
+            px, py = rect.normalized_to_point(x, y)
+            return px, py, f"norm({int(x)},{int(y)}) -> px({px},{py})"
+        raise ValueError("Provide either element_id or both x and y (0..1000).")
+
+    def _preflight_target(self, auto_refocus: bool = True) -> None:
+        input_driver.check_safety_guard()
+        fg = win32_api.get_foreground_window_info()
+
+        # Guard against stray popups/notifications stealing focus mid-workflow
+        if (
+            auto_refocus
+            and self._last_scope == "window"
+            and self.target_hwnd
+        ):
+            target = win32_api.get_window_info(self.target_hwnd)
+            if (
+                target is not None
+                and not target.is_minimized
+                and target.class_name not in ("Progman", "WorkerW")
+                and (fg is None or fg.pid != target.pid)
+            ):
+                win32_api.focus_window(target.hwnd, "focus")
+                time.sleep(0.12)
+                fg = win32_api.get_foreground_window_info()
+
+        self._check_allowlist(fg)
+        if fg and fg.uipi_blocked:
+            raise PermissionError(
+                f"Active window '{fg.title}' ({fg.process_name}) is running as Administrator; Windows UIPI blocks input."
+            )
+
+    # ------------------------------------------------------------------
+    # Semantic Text Grounding (Hybrid UIA + Native Windows WinRT OCR)
+    # ------------------------------------------------------------------
+    def find_text(
+        self,
+        query: str,
+        scope: str = "window",
+        hwnd: int | None = None,
+        title_contains: str | None = None,
+        process_name: str | None = None,
+        region: list[float] | None = None,
+        match: str = "contains",  # "contains" | "exact"
+        include_uia: bool = True,
+        include_ocr: bool = True,
+        fuzzy: bool = True,
+    ) -> tuple[list[TextMatch], Rect, str]:
+        """Find visible UI text via hybrid UIA + native WinRT OCR (supports '|' OR queries).
+
+        OCR pass order:
+          1. Default-scale exact/substring search.
+          2. If a query misses and max(width, height) <= 1100, retry ONCE at 3.0x scale (reusing raw_img).
+          3. If still missed and fuzzy=True, run sliding-window fuzzy matching (len >= 3) over both OCR passes.
+        """
+        queries = [q.strip() for q in query.split("|") if q.strip()]
+        if not queries:
+            raise ValueError("query must be non-empty.")
+
+        _win, capture_rect, is_zoomed, scan_targets, _popups = self._resolve_capture_context(
+            scope=scope,
+            hwnd=hwnd,
+            title_contains=title_contains,
+            process_name=process_name,
+            region=region,
+            focus_first=False,
+        )
+
+        matches: list[TextMatch] = []
+        matched_queries: set[str] = set()
+        uia_ms = 0
+        ocr_ms = 0
+
+        # 1. Fast UIA text search (if enabled)
+        if include_uia and scan_targets:
+            elements, uia_ms = uia_scanner.scan_hwnds(
+                scan_targets,
+                capture_rect=capture_rect,
+                max_elements=160,
+                timeout_ms=(350 if is_zoomed else 500),
+                seed_from_region=is_zoomed,
+            )
+            for e in elements:
+                haystacks = [s for s in (e.name, e.value, e.help_text) if s]
+                for h in haystacks:
+                    h_norm = ocr_engine._normalize_for_match(h)
+                    hit_q: str | None = None
+                    for q in queries:
+                        q_norm = ocr_engine._normalize_for_match(q)
+                        if (match == "exact" and h_norm == q_norm) or (
+                            match != "exact" and q_norm in h_norm
+                        ):
+                            hit_q = q
+                            break
+                    if hit_q is not None:
+                        matched_queries.add(hit_q)
+                        matches.append(
+                            TextMatch(
+                                text=h,
+                                line_text=f"{e.short_type} {e.name or e.value}".strip(),
+                                rect=e.rect,
+                                norm_center=capture_rect.point_to_normalized(*e.rect.center),
+                                source="UIA",
+                                score=1.0,
+                            )
+                        )
+                        break
+
+        # 2. Native WinRT OCR search (word-span tight bounding boxes!)
+        if include_ocr and ocr_engine.is_available():
+            raw_img = vision.capture_rect_image(capture_rect)
+            ocr_lines_1, ms1 = ocr_engine.recognize_image(raw_img, capture_rect)
+            ocr_ms += ms1
+
+            # Pass 1: default-scale exact/substring search
+            for q in queries:
+                hits_1 = ocr_engine.find_query_in_lines(ocr_lines_1, q, match=match)
+                if hits_1:
+                    matched_queries.add(q)
+                    for matched_txt, rect_px, full_line in hits_1:
+                        matches.append(
+                            TextMatch(
+                                text=matched_txt,
+                                line_text=full_line,
+                                rect=rect_px,
+                                norm_center=capture_rect.point_to_normalized(*rect_px.center),
+                                source="OCR",
+                                score=1.0,
+                            )
+                        )
+
+            # Pass 2: ONE 3.0x scale retry on small captures if any query missed
+            missed = [q for q in queries if q not in matched_queries]
+            ocr_lines_3: list[Any] = []
+            if missed and max(capture_rect.width, capture_rect.height) <= 1100:
+                ocr_lines_3, ms3 = ocr_engine.recognize_image(raw_img, capture_rect, scale=3.0)
+                ocr_ms += ms3
+                for q in missed:
+                    hits_3 = ocr_engine.find_query_in_lines(ocr_lines_3, q, match=match)
+                    if hits_3:
+                        matched_queries.add(q)
+                        for matched_txt, rect_px, full_line in hits_3:
+                            matches.append(
+                                TextMatch(
+                                    text=matched_txt,
+                                    line_text=full_line,
+                                    rect=rect_px,
+                                    norm_center=capture_rect.point_to_normalized(*rect_px.center),
+                                    source="OCR",
+                                    score=1.0,
+                                )
+                            )
+
+            # Pass 3: Fuzzy sliding-window fallback (len >= 3) over union of OCR passes
+            still_missed = [q for q in queries if q not in matched_queries]
+            if still_missed and fuzzy:
+                all_ocr_lines = ocr_lines_1 + ocr_lines_3
+                for q in still_missed:
+                    for matched_txt, rect_px, full_line, score in ocr_engine.fuzzy_find_in_lines(
+                        all_ocr_lines, q
+                    ):
+                        matched_queries.add(q)
+                        matches.append(
+                            TextMatch(
+                                text=matched_txt,
+                                line_text=full_line,
+                                rect=rect_px,
+                                norm_center=capture_rect.point_to_normalized(*rect_px.center),
+                                source="OCR",
+                                score=score,
+                            )
+                        )
+
+        # Deduplicate overlapping UIA/OCR hits (prefer exact/higher score, then UIA over OCR)
+        matches.sort(
+            key=lambda m: (
+                -m.score,
+                0 if m.source == "UIA" else 1,
+                m.rect.top // 16,
+                m.rect.left,
+            )
+        )
+        deduped: list[TextMatch] = []
+        for cand in matches:
+            cx, cy = cand.rect.center
+            if not any(
+                abs(cx - k.rect.center[0]) <= 14 and abs(cy - k.rect.center[1]) <= 14
+                for k in deduped
+            ):
+                deduped.append(cand)
+
+        deduped.sort(key=lambda m: (m.rect.top // 16, m.rect.left))
+        stats = f"capture={capture_rect.width}x{capture_rect.height}@{capture_rect.left},{capture_rect.top} uia={uia_ms}ms ocr={ocr_ms}ms"
+        return deduped, capture_rect, stats
+
+    # ------------------------------------------------------------------
+    # Demo / Tutorial Recording Mode (v3.1: multi-app screen + MiMo TTS)
+    # ------------------------------------------------------------------
+    def _demo_window_rect(self) -> Rect:
+        vs = win32_api.get_virtual_screen_rect()
+        if self.demo.capture_scope == "screen":
+            return win32_api.get_primary_monitor_work_area().clip(vs)
+        win = self.resolve_window()
+        if win and not win.is_minimized and win.rect.is_valid:
+            clipped = win.rect.clip(vs)
+            if clipped.is_valid:
+                return clipped
+        return win32_api.get_primary_monitor_work_area().clip(vs)
+
+    def _demo_pause(self) -> None:
+        if self.demo.active and self.demo.step_pause_ms > 0:
+            end = time.perf_counter() + self.demo.step_pause_ms / 1000.0
+            while time.perf_counter() < end:
+                input_driver.check_safety_guard()
+                time.sleep(min(0.1, max(0.0, end - time.perf_counter())))
+
+    def demo_start(
+        self,
+        output_dir: str | Path,
+        title: str = "软件操作实战手册",
+        humanize: bool = True,
+        step_pause_ms: int = 700,
+        burn_caption: bool = False,
+        record_video: bool = False,
+        capture_scope: str = "window",
+        fps: int = 30,
+        tts_voice: str | None = None,
+        tts_model: str = "auto",
+        tts_voice_ref: str | None = None,
+        tts_style: str | None = None,
+    ) -> str:
+        scope_norm = "screen" if str(capture_scope).lower().strip() == "screen" else "window"
+        if record_video:
+            if scope_norm == "screen":
+                vid_rect = win32_api.get_primary_monitor_work_area().clip(win32_api.get_virtual_screen_rect())
+            else:
+                vid_rect = self._demo_window_rect()
+        else:
+            vid_rect = None
+        return self.demo.start(
+            output_dir=output_dir,
+            title=title,
+            humanize=humanize,
+            step_pause_ms=step_pause_ms,
+            burn_caption=burn_caption,
+            record_video=record_video,
+            video_rect=vid_rect,
+            capture_scope=scope_norm,
+            fps=fps,
+            tts_voice=tts_voice,
+            tts_model=tts_model,
+            tts_voice_ref=tts_voice_ref,
+            tts_style=tts_style,
+        )
+
+    def demo_prepare_narrations(
+        self,
+        texts: list[str],
+        style_prompt: str | None = None,
+        max_workers: int = 3,
+    ) -> dict[str, float]:
+        return self.demo.prepare_narrations(texts=texts, style_prompt=style_prompt, max_workers=max_workers)
+
+    def demo_narrate(
+        self,
+        text: str,
+        wait: bool = True,
+        subtitle: str | None = None,
+        hold_extra_s: float = 0.25,
+        style_prompt: str | None = None,
+    ) -> str:
+        rec = self.demo.narrate(
+            text=text,
+            wait=wait,
+            subtitle=subtitle,
+            hold_extra_s=hold_extra_s,
+            style_prompt=style_prompt,
+        )
+        return (
+            f"Narration #{rec.index} [{rec.t_start_s:.2f}s->{rec.t_end_s:.2f}s, {rec.duration_s:.2f}s] "
+            f"wait={wait}: {rec.text[:48]}"
+        )
+
+    def demo_wait_narration(self, extra_s: float = 0.15) -> None:
+        self.demo.wait_narration(extra_s=extra_s)
+
+    def demo_capture_step(
+        self,
+        description: str,
+        action: str = "verify",
+        region: list[float] | None = None,
+    ) -> str:
+        if not self.demo.active:
+            raise RuntimeError("No active demo session; call desktop_demo(action='start', ...) first.")
+        base = self._demo_window_rect()
+        cap = base.normalized_to_subrect(*region).clip(win32_api.get_virtual_screen_rect()) if (region and len(region) == 4) else base
+        rec = self.demo.record_step(description=description, action=action, capture_rect=cap)
+        if rec is None:
+            return "Failed to record step."
+        return f"Recorded step {rec.step}: '{rec.description}' -> {rec.annotated_png}"
+
+    def demo_stop(
+        self,
+        build_docx: bool = True,
+        mux_audio: bool = True,
+        burn_subtitles: bool = True,
+    ) -> dict[str, Any]:
+        return self.demo.stop(
+            build_docx=build_docx,
+            mux_audio=mux_audio,
+            burn_subtitles=burn_subtitles,
+        )
+
+    def demo_status(self) -> dict[str, Any]:
+        return self.demo.status()
+
+    def bg_find_text(
+        self,
+        query: str,
+        process_name: str | None = None,
+        title_contains: str | None = None,
+        hwnd: int | None = None,
+        region: list[float] | None = None,
+    ) -> list[TextMatch]:
+        """Inspect UIA text inside a background window WITHOUT stealing foreground focus."""
+        matches, _rect, _stats = self.find_text(
+            query=query,
+            scope="window",
+            hwnd=hwnd,
+            title_contains=title_contains,
+            process_name=process_name,
+            region=region,
+            include_uia=True,
+            include_ocr=False,
+            fuzzy=False,
+        )
+        return matches
+
+    def click_text(
+        self,
+        query: str,
+        occurrence: int = 1,  # 1-based; -1 selects last match
+        region: list[float] | None = None,
+        scope: str = "window",
+        hwnd: int | None = None,
+        title_contains: str | None = None,
+        process_name: str | None = None,
+        match: str = "contains",
+        button: str = "left",
+        clicks: int = 1,
+        offset_x: int = 0,
+        offset_y: int = 0,
+        modifiers: list[str] | None = None,
+        hover_only: bool = False,
+        hold_ms: int = 0,
+        include_uia: bool = True,
+        include_ocr: bool = True,
+        fuzzy: bool = True,
+        note: str | None = None,
+    ) -> str:
+        """Locate visible UI text via UIA + WinRT OCR and click it directly in one step."""
+        if hwnd is not None or title_contains or process_name:
+            win = self.resolve_window(
+                hwnd=hwnd, title_contains=title_contains, process_name=process_name
+            )
+            if win is not None:
+                win32_api.focus_window(win.hwnd, "focus")
+                time.sleep(0.12)
+                self.target_hwnd = win.hwnd
+
+        self._preflight_target()
+        matches, _rect, stats = self.find_text(
+            query=query,
+            scope=scope,
+            hwnd=hwnd,
+            title_contains=title_contains,
+            process_name=process_name,
+            region=region,
+            match=match,
+            include_uia=include_uia,
+            include_ocr=include_ocr,
+            fuzzy=fuzzy,
+        )
+        if not matches:
+            raise LookupError(f"Text {query!r} not found ({stats}).")
+
+        idx = (len(matches) - 1) if occurrence < 0 else (occurrence - 1)
+        if idx < 0 or idx >= len(matches):
+            raise IndexError(
+                f"Occurrence {occurrence} out of range for {query!r} (found {len(matches)} matches)."
+            )
+
+        chosen = matches[idx]
+        px = chosen.rect.center[0] + int(offset_x)
+        py = chosen.rect.center[1] + int(offset_y)
+        humanize = self.demo.active and self.demo.humanize
+
+        if self.demo.active:
+            step_desc = note or f"点击「{chosen.text}」"
+            target_r = (
+                chosen.rect
+                if (offset_x == 0 and offset_y == 0)
+                else Rect(px - 14, py - 14, px + 14, py + 14)
+            )
+            self.demo.record_step(
+                description=step_desc,
+                action=f"click_text({chosen.text!r})",
+                capture_rect=self._demo_window_rect(),
+                target_rect=target_r,
+                target_point=(px, py),
+            )
+
+        input_driver.click_at(
+            px,
+            py,
+            button=button,
+            clicks=clicks,
+            modifiers=modifiers,
+            hover_only=hover_only,
+            hold_ms=hold_ms,
+            humanize=humanize,
+        )
+        self._demo_pause()
+        verb = "Hovered" if hover_only else f"Clicked({button} x{clicks})"
+        off_str = f" offset=({offset_x},{offset_y})" if (offset_x or offset_y) else ""
+        fuzzy_str = f" ~fuzzy={chosen.score:.2f}" if chosen.score < 1.0 else ""
+        return (
+            f"{verb} <{chosen.source}> text {chosen.text!r}{fuzzy_str} (#{idx + 1}/{len(matches)}) "
+            f"at px({px},{py}){off_str} [{stats}]"
+        )
+
+    def wait_text(
+        self,
+        query: str,
+        region: list[float] | None = None,
+        scope: str = "window",
+        hwnd: int | None = None,
+        title_contains: str | None = None,
+        process_name: str | None = None,
+        wait_until: str = "appear",  # "appear" | "disappear"
+        timeout_s: float = 30.0,
+        poll_ms: int = 600,
+        match: str = "contains",
+        fuzzy: bool = False,
+    ) -> str:
+        """Poll screen/region with hybrid UIA + WinRT OCR until `query` (supports '|' OR) appears or disappears."""
+        mode = wait_until.lower().strip()
+        if mode not in ("appear", "disappear"):
+            raise ValueError(f"wait_until must be 'appear' or 'disappear', got {wait_until!r}")
+
+        t0 = time.perf_counter()
+        polls = 0
+        while True:
+            input_driver.check_safety_guard()
+            polls += 1
+            matches, _rect, _stats = self.find_text(
+                query=query,
+                scope=scope,
+                hwnd=hwnd,
+                title_contains=title_contains,
+                process_name=process_name,
+                region=region,
+                match=match,
+                include_uia=True,
+                include_ocr=True,
+                fuzzy=fuzzy,
+            )
+            elapsed = time.perf_counter() - t0
+            if mode == "appear" and matches:
+                hit = matches[0]
+                return (
+                    f"Text appeared after {elapsed:.2f}s (polls={polls}): "
+                    f"{hit.compact_line(1)}"
+                )
+            if mode == "disappear" and not matches:
+                return f"Text {query!r} disappeared after {elapsed:.2f}s (polls={polls})."
+            if elapsed >= timeout_s:
+                return (
+                    f"Timeout after {elapsed:.1f}s waiting for {query!r} to {mode} "
+                    f"(polls={polls}, last_hits={len(matches)})."
+                )
+            time.sleep(max(0.15, poll_ms / 1000.0))
+
+    # ------------------------------------------------------------------
+    # Actions
+    # ------------------------------------------------------------------
+    def click(
+        self,
+        element_id: int | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        button: str = "left",
+        clicks: int = 1,
+        modifiers: list[str] | None = None,
+        hover_only: bool = False,
+        hold_ms: int = 0,
+        note: str | None = None,
+    ) -> str:
+        self._preflight_target()
+        px, py, desc = self.resolve_point(element_id=element_id, x=x, y=y)
+        humanize = self.demo.active and self.demo.humanize
+        if self.demo.active:
+            elem = (
+                self.last_observation.element_by_id(int(element_id))
+                if (element_id is not None and self.last_observation is not None)
+                else None
+            )
+            step_desc = note or (
+                f"点击「{elem.name or elem.help_text or elem.short_type}」"
+                if elem is not None
+                else f"点击位置 ({px}, {py})"
+            )
+            self.demo.record_step(
+                description=step_desc,
+                action=f"click({desc})",
+                capture_rect=self._demo_window_rect(),
+                target_rect=elem.rect if elem is not None else None,
+                target_point=(px, py),
+            )
+        input_driver.click_at(
+            px,
+            py,
+            button=button,
+            clicks=clicks,
+            modifiers=modifiers,
+            hover_only=hover_only,
+            hold_ms=hold_ms,
+            humanize=humanize,
+        )
+        self._demo_pause()
+        verb = "Hovered" if hover_only else f"Clicked({button} x{clicks})"
+        return f"{verb} {desc}"
+
+    def drag(
+        self,
+        from_element_id: int | None = None,
+        from_x: float | None = None,
+        from_y: float | None = None,
+        to_element_id: int | None = None,
+        to_x: float | None = None,
+        to_y: float | None = None,
+        button: str = "left",
+        duration_ms: int = 350,
+        modifiers: list[str] | None = None,
+        note: str | None = None,
+    ) -> str:
+        self._preflight_target()
+        x1, y1, d1 = self.resolve_point(element_id=from_element_id, x=from_x, y=from_y)
+        x2, y2, d2 = self.resolve_point(element_id=to_element_id, x=to_x, y=to_y)
+        humanize = self.demo.active and self.demo.humanize
+        if self.demo.active:
+            self.demo.record_step(
+                description=note or f"拖拽 {d1} 至 {d2}",
+                action=f"drag({d1} -> {d2})",
+                capture_rect=self._demo_window_rect(),
+                target_point=(x1, y1),
+                drag_to_point=(x2, y2),
+            )
+        input_driver.drag_between(
+            x1,
+            y1,
+            x2,
+            y2,
+            button=button,
+            duration_ms=(max(duration_ms, 550) if humanize else duration_ms),
+            modifiers=modifiers,
+            humanize=humanize,
+        )
+        self._demo_pause()
+        return f"Dragged({button}, {duration_ms}ms) from {d1} to {d2}"
+
+    def scroll(
+        self,
+        delta_y: int = 0,
+        delta_x: int = 0,
+        element_id: int | None = None,
+        x: float | None = None,
+        y: float | None = None,
+    ) -> str:
+        self._preflight_target()
+        px: int | None = None
+        py: int | None = None
+        desc = "current cursor"
+        if element_id is not None or (x is not None and y is not None):
+            px, py, desc = self.resolve_point(element_id=element_id, x=x, y=y)
+        input_driver.scroll_at(px, py, delta_y=delta_y, delta_x=delta_x)
+        return f"Scrolled(dy={delta_y}, dx={delta_x}) at {desc}"
+
+    def type_text(
+        self,
+        text: str,
+        element_id: int | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        clear_first: bool = False,
+        press_enter: bool = False,
+        method: str = "auto",
+        note: str | None = None,
+    ) -> str:
+        self._preflight_target()
+        target_desc = "focused control"
+        humanize = self.demo.active and self.demo.humanize
+        px_opt: tuple[int, int] | None = None
+        if element_id is not None or (x is not None and y is not None):
+            px, py, target_desc = self.resolve_point(element_id=element_id, x=x, y=y)
+            px_opt = (px, py)
+            input_driver.click_at(px, py, button="left", clicks=1, humanize=humanize)
+            time.sleep(0.08)
+        input_driver.type_text(
+            text=text,
+            method=method,
+            clear_first=clear_first,
+            press_enter=press_enter,
+            humanize=humanize,
+        )
+        if self.demo.active:
+            preview_s = text[:32] + ("…" if len(text) > 32 else "")
+            self.demo.record_step(
+                description=note or f"输入「{preview_s}」" + ("并回车" if press_enter else ""),
+                action=f"type({preview_s!r})",
+                capture_rect=self._demo_window_rect(),
+                target_point=px_opt,
+            )
+            self._demo_pause()
+        preview = text[:40] + ("…" if len(text) > 40 else "")
+        return f"Typed {preview!r} into {target_desc}" + (" + Enter" if press_enter else "")
+
+    def hotkey(self, keys: list[str] | str, note: str | None = None) -> str:
+        self._preflight_target()
+        input_driver.send_hotkey(keys)
+        if self.demo.active:
+            self.demo.record_step(
+                description=note or f"按下快捷键 {keys}",
+                action=f"hotkey({keys!r})",
+                capture_rect=self._demo_window_rect(),
+            )
+            self._demo_pause()
+        return f"Sent hotkey {keys!r}"
+
+    def execute_batch(self, actions: list[dict[str, Any]]) -> list[str]:
+        """Execute an ordered array of actions (ChatGPT-style batching) with takeover checks."""
+        logs: list[str] = []
+        expected_cursor: tuple[int, int] | None = None
+
+        for idx, act in enumerate(actions):
+            input_driver.check_safety_guard(expected_cursor=expected_cursor)
+            kind = str(act.get("type", "")).lower().strip()
+            if kind == "click":
+                res = self.click(
+                    element_id=act.get("element_id"),
+                    x=act.get("x"),
+                    y=act.get("y"),
+                    button=act.get("button", "left"),
+                    clicks=int(act.get("clicks", 1)),
+                    modifiers=act.get("modifiers"),
+                    hover_only=bool(act.get("hover_only", False)),
+                )
+                expected_cursor = win32_api.get_cursor_pos()
+            elif kind == "type":
+                res = self.type_text(
+                    text=str(act.get("text", "")),
+                    element_id=act.get("element_id"),
+                    x=act.get("x"),
+                    y=act.get("y"),
+                    clear_first=bool(act.get("clear_first", False)),
+                    press_enter=bool(act.get("press_enter", act.get("enter", False))),
+                    method=act.get("method", "auto"),
+                )
+                expected_cursor = win32_api.get_cursor_pos()
+            elif kind == "hotkey":
+                res = self.hotkey(act.get("keys", ""))
+            elif kind == "drag":
+                res = self.drag(
+                    from_element_id=act.get("from_element_id"),
+                    from_x=act.get("from_x"),
+                    from_y=act.get("from_y"),
+                    to_element_id=act.get("to_element_id"),
+                    to_x=act.get("to_x"),
+                    to_y=act.get("to_y"),
+                    button=act.get("button", "left"),
+                    duration_ms=int(act.get("duration_ms", 350)),
+                    modifiers=act.get("modifiers"),
+                )
+                expected_cursor = win32_api.get_cursor_pos()
+            elif kind == "scroll":
+                res = self.scroll(
+                    delta_y=int(act.get("delta_y", 0)),
+                    delta_x=int(act.get("delta_x", 0)),
+                    element_id=act.get("element_id"),
+                    x=act.get("x"),
+                    y=act.get("y"),
+                )
+                expected_cursor = win32_api.get_cursor_pos()
+            elif kind == "click_text":
+                res = self.click_text(
+                    query=str(act.get("query", "")),
+                    occurrence=int(act.get("occurrence", 1)),
+                    region=act.get("region"),
+                    scope=act.get("scope", "window"),
+                    hwnd=act.get("hwnd"),
+                    title_contains=act.get("title_contains"),
+                    process_name=act.get("process_name"),
+                    match=act.get("match", "contains"),
+                    button=act.get("button", "left"),
+                    clicks=int(act.get("clicks", 1)),
+                    offset_x=int(act.get("offset_x", 0)),
+                    offset_y=int(act.get("offset_y", 0)),
+                    modifiers=act.get("modifiers"),
+                    hover_only=bool(act.get("hover_only", False)),
+                    fuzzy=bool(act.get("fuzzy", True)),
+                )
+                expected_cursor = win32_api.get_cursor_pos()
+            elif kind == "wait":
+                ms = int(act.get("ms", 400))
+                time.sleep(max(0, ms) / 1000.0)
+                res = f"Waited {ms}ms"
+            else:
+                raise ValueError(f"Batch step {idx + 1}: unknown action type {kind!r}")
+
+            logs.append(f"{idx + 1}. {res}")
+            explicit_delay = "delay_after_ms" in act
+            delay_ms = int(act.get("delay_after_ms", 120))
+            if (idx < len(actions) - 1 or explicit_delay) and delay_ms > 0:
+                time.sleep(delay_ms / 1000.0)
+
+        return logs
+
+    def wait_visual(
+        self,
+        mode: str = "fixed",  # "fixed" | "change" | "stable"
+        timeout_s: float = 10.0,
+        poll_ms: int = 400,
+        stable_ms: int = 1200,
+        diff_threshold: float = 0.5,
+    ) -> str:
+        """Wait fixed time, wait for visual change, or wait until animations/loading stabilize."""
+        t0 = time.perf_counter()
+        if mode == "fixed":
+            end = t0 + max(0.0, timeout_s)
+            while time.perf_counter() < end:
+                input_driver.check_safety_guard()
+                time.sleep(min(0.2, max(0.0, end - time.perf_counter())))
+            return f"Waited {timeout_s:.1f}s."
+
+        rect = self._ensure_capture_rect()
+        baseline = self._last_raw_image or vision.capture_rect_image(rect)
+        last_frame = baseline
+        stable_since: float | None = None
+        saw_change = False
+
+        while time.perf_counter() - t0 < timeout_s:
+            input_driver.check_safety_guard()
+            time.sleep(max(0.1, poll_ms / 1000.0))
+            curr = vision.capture_rect_image(rect)
+
+            if mode == "change":
+                d = vision.compute_image_diff(baseline, curr)
+                if d >= diff_threshold:
+                    return f"Visual change detected ({d}%) after {time.perf_counter() - t0:.2f}s."
+            elif mode == "stable":
+                step_d = vision.compute_image_diff(last_frame, curr)
+                if step_d >= diff_threshold:
+                    saw_change = True
+                    stable_since = None
+                else:
+                    if stable_since is None:
+                        stable_since = time.perf_counter()
+                    elif (time.perf_counter() - stable_since) * 1000.0 >= stable_ms:
+                        return (
+                            f"Screen stabilized after {time.perf_counter() - t0:.2f}s "
+                            f"(saw_change={saw_change})."
+                        )
+                last_frame = curr
+            else:
+                raise ValueError(f"Unknown wait mode: {mode!r}")
+
+        return f"Wait ({mode}) timed out after {timeout_s:.1f}s."
+
+    def clipboard(self, action: str = "get", text: str | None = None) -> str:
+        act = action.lower()
+        if act == "get":
+            val = win32_api.get_clipboard_text()
+            return val if val is not None else ""
+        if act == "set":
+            ok = win32_api.set_clipboard_text(text or "")
+            return "Clipboard updated." if ok else "Failed to set clipboard."
+        raise ValueError(f"Invalid clipboard action: {action!r}")

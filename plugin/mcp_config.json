@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "windows-computer-use": {
+      "command": "python",
+      "args": ["-m", "win_cu.mcp_server"],
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}

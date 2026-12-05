@@ -1,0 +1,159 @@
+# Windows Computer Use
+
+<p align="center">
+  <a href="README.md">English</a> |
+  <a href="README.zh-CN.md">简体中文</a> |
+  <a href="README.ja.md">日本語</a> |
+  <a href="README.fr.md">Français</a> |
+  <strong>Deutsch</strong>
+</p>
+
+> **Leichtgewichtige, präzise und kontextschonende MCP-Engine für native Windows-Desktop-Automatisierung.**  
+> Standardmäßig reine Desktop-Steuerung ohne Overhead — und wenn Tutorials oder SOP-Handbücher gebraucht werden, lassen sich menschenähnliche Videoaufnahme, annotierte Screenshots, Sprachausgabe und Word-Export gezielt zuschalten.
+
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
+[![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-11%20Passed-22C55E)](tests/test_core.py)
+
+---
+
+## Praxis-Showcase (GeoScene Pro 6.1 + VS Code + Chrome, 100 % GUI ohne Skript-Abkürzungen)
+
+Alle Screenshots unten stammen aus einem **100 % reinen GUI-Durchlauf über drei native Windows-Anwendungen** (ohne versteckte Backend-Skripte: der Agent zeichnet Leitungen und Ventile direkt auf Satellitenbildern, führt 9 Geoprocessing-Tools in der GUI aus, veröffentlicht den Dienst öffentlich, wechselt zu VS Code für Live-Coding mit ArcGIS JS 4.30 und verifiziert die Live-Hervorhebung von `9 Elementen / 4 Leitungen` in Chrome):
+
+| 1. Leitungen zeichnen & Ventile fangen (GeoScene Pro) | 2. Reine GUI-Topologieprüfung & Trace-Network-Aufbau |
+| :---: | :---: |
+| ![GeoScene Pro Road Tracing](docs/assets/01_pro_road_tracing.jpg) | ![GeoScene Pro Pure GUI Geoprocessing](docs/assets/02_pro_pure_gui_gp.jpg) |
+| **3. Live-Coding von ArcGIS JS 4.30 in VS Code** | **4. Live-Browser-Trace-Hervorhebung (155 ms)** |
+| ![VS Code Live Coding](docs/assets/03_vscode_live_coding.jpg) | ![Chrome Live Trace Highlight](docs/assets/04_web_trace_result.jpg) |
+
+> Bereinigtes Frontend-Beispiel, interaktive HTML-Folien und reines GUI-Beispielskript 👉 [`examples/geoscene-trace-demo/`](examples/geoscene-trace-demo/)
+
+---
+
+## Warum diese Engine? Zentrale Vorteile
+
+Viele Computer-Use-Ansätze senden bei jedem Klick einen Vollbild-Screenshot an das LLM und schätzen rohe Pixelkoordinaten. Bei komplexen Windows-Desktop-Anwendungen (**GeoScene Pro / ArcGIS Pro, CAD, Office, Videoschnitt**) sprengt das nach 10 Schritten das Kontextfenster, verrutscht bei 125 %/150 % DPI-Skalierung, verstümmelt Unicode-Eingaben und arbeitet träge.
+
+**`windows-computer-use` löst diese Probleme direkt auf Windows-Systemebene:**
+
+1. **Hybrides semantisches + visuelles Grounding (kein blindes Pixelraten)**
+   - **Per-Monitor DPI Aware V2 + DWM Extended Frame Bounds**: beseitigt 125 %/150 %-Skalierungsabweichungen und den 7-px-Schattenversatz von Windows-Fenstern.
+   - **Cache-beschleunigte UI Automation (`UIAutomationCore.dll`)**: beschneidet überflüssige WPF-/Electron-Knoten, erfasst Popups und Kontextmenüs derselben PID und liest `HelpText`-Tooltips sowie Checkbox-Zustände aus.
+   - **Natives WinRT-OCR + bildfreie Semantik-Tools**: `desktop_find_text`, `desktop_click_text` und `desktop_wait_text` finden und klicken Beschriftungen lokal mit **null Bild-Tokens**, inklusive Fuzzy-Matching und exakter Wort-Bounding-Box.
+2. **Persistente Python-Ausführung im DeepSeek-Stil (`desktop_run_code`)**
+   - Stellt das `cua`-Objekt in einer persistenten Python-REPL für Schleifen, Bedingungen, Status-Warten und App-Wechsel bereit — **reduziert 20 LLM-Roundtrips auf 1 Aufruf** und gibt über `inspect()` nur gezielte Texte oder ROI-Ausschnitte zurück.
+   - Löst bei Fehlern automatisch alle gedrückten Tasten und Maustasten in umgekehrter Reihenfolge und bietet einen physischen Kill-Switch (linke obere Bildschirmecke / `Pause` / `Ctrl+Alt+Shift+Q`).
+3. **Zuverlässige Unicode- & Mehrsprachen-Eingabe**: `SendInput(KEYEVENTF_UNICODE)` sowie verlustfreies Einfügen mit Zwischenablage-Snapshot für lange Pfade, Umlaute und CJK-Zeichen.
+4. **Klare Trennung: Standardmäßig reine Steuerung, Aufnahme strikt opt-in**
+   - Reguläre Aufrufe (`desktop_click`, `desktop_type`, `desktop_run_code`) laufen in voller Geschwindigkeit mit **null Videoaufnahme, null TTS und null Verzögerung**.
+   - Erst bei explizitem `desktop_demo(action="start", ...)` werden kubische Bézier-Mausbewegungen, nummerierte StackShot-PNGs, ffmpeg-Aufnahme (`1920×1040@30fps`), Word-SOP-Handbücher (`manual.docx`), einzeilige ASS/SRT-Untertitel und optionale TTS-Vertonung aktiviert — jedes Modul über einen eigenen Schalter (`record_video`, `tts_voice`, `build_docx`, `mux_audio`, `burn_subtitles`).
+
+---
+
+## Gemessene Ausführungsgeschwindigkeit (Praxis-Benchmark)
+
+Gemessen an einem vollständigen 3-Akt-Workflow über **GeoScene Pro 6.1** (komplexe WPF-Oberfläche) + **Chrome** + **VS Code** (4 Leitungen & 5 Ventile zeichnen, 5 Topologie-GP-Tools, 4 Trace-Network- & Branch-Versioning-GP-Tools, öffentliche Web-Layer-Veröffentlichung, 30+ Zeilen Live-Coding in VS Code und Browser-Verifikation):
+
+| Phase / Aktion | Reine GUI-Zeit | Hinweis |
+|---|---:|---|
+| Einzelne UIA-Suche / WinRT-OCR-Lokalisierung | **~50 – 350 ms** | Lokaler ROI-Zuschnitt, keine Vollbild-Tokens |
+| Akt 1: 4 Leitungen zeichnen & 5 Ventile fangen | **80,5 s** | Inkl. Fang-Pausen & humanisiertem Cursor |
+| Akt 2: 9 Geoprocessing-Tools + öffentlicher Publish | **~4 – 6 Min.** | ~3× schneller durch einstufiges `clear_first=True` |
+| Akt 3: VS Code Live-Coding + Chrome-Neuladen & Test | **63,0 s** | Nahtloser Fensterwechsel |
+| **Gesamte reine Desktop-Bedienung (3 Akte)** | **9 Min. 12 s** (mit Demo-Pausen)<br>**~6 – 7 Min.** (Standard-Tempo) | **Auf Augenhöhe mit erfahrenen GIS-Ingenieuren per Hand**, 100 % reproduzierbar |
+
+---
+
+## MCP-Tool-Übersicht (16 Tools)
+
+- **Fenster & Wahrnehmung**: `desktop_windows`, `desktop_observe` (Set-of-Marks / 1:1-ROI-Zoom / 0..1000-Raster / Frame-Diff-Deduplizierung)
+- **Bildfreie Semantik-Ortung**: `desktop_find_text`, `desktop_click_text`, `desktop_wait_text`
+- **Präzise Interaktion**: `desktop_click`, `desktop_type`, `desktop_hotkey`, `desktop_drag`, `desktop_scroll`, `desktop_batch`, `desktop_wait`, `desktop_clipboard`
+- **Zustandsbehaftete Orchestrierung**: `desktop_run_code`, `desktop_reset`
+- **Optionaler Demo-/SOP-Recorder (Standard AUS)**: `desktop_demo` (`start` / `step` / `narrate` / `stop` / `status`)
+
+---
+
+## Schnellstart
+
+### 1. Installation (Windows 10/11 + Python 3.11+)
+
+```powershell
+git clone https://github.com/gongzhang9396-ui/windows-computer-use.git
+cd windows-computer-use
+
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+# Kern-Engine für reine Desktop-Automatisierung (empfohlen für den Alltag)
+pip install -e .
+
+# Optional: Export von Word-SOP-Handbüchern (.docx)
+pip install -e ".[demo]"
+```
+
+> Für optionale Videoaufnahme oder Audio-Muxing sollte `ffmpeg` im `PATH` verfügbar sein (z. B. `winget install Gyan.FFmpeg`).
+
+### 2. Als MCP-Server einbinden
+
+Siehe [`plugin/mcp_config.json`](plugin/mcp_config.json) zur Einbindung in deinen MCP-Client (Antigravity, Claude Desktop, Cursor usw.):
+
+```json
+{
+  "mcpServers": {
+    "windows-computer-use": {
+      "command": "C:\\path\\to\\windows-computer-use\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "win_cu.mcp_server"],
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}
+```
+
+### 3. (Optional) Lokale TTS-Zugangsdaten (niemals ins Repo committen)
+
+Nur erforderlich, wenn Sprachausgabe oder Voice-Cloning in `desktop_demo` genutzt werden soll:
+
+- Option A: Umgebungsvariable `MIMO_API_KEY` setzen
+- Option B: `%USERPROFILE%\.win_cu_secrets.json` anlegen:
+  ```json
+  {
+    "mimo_api_key": "YOUR_API_KEY_HERE",
+    "default_voice_ref": "C:\\path\\to\\your_reference_voice.wav"
+  }
+  ```
+
+### 4. Unit-Tests ausführen
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+---
+
+## Projektstruktur
+
+```text
+windows-computer-use/
+├── src/win_cu/               # Kern-Engine (Win32 DPI / UIA / WinRT OCR / persistente REPL / optionaler Recorder)
+├── plugin/                   # Antigravity-/MCP-Plugin-Manifest, Regeln und Skill-Definition
+├── tests/                    # 11 zentrale Unit-Tests
+├── benchmarks/               # GeoScene-Pro-3D-Benchmark-Screenshots & Vorschauen
+├── docs/assets/              # Bereinigte Showcase-Screenshots
+├── examples/
+│   └── geoscene-trace-demo/  # Bereinigtes 3-App-Praxisbeispiel (Trace Network, 100 % GUI)
+└── pyproject.toml
+```
+
+---
+
+## Sicherheit & Einsatzgrenzen
+
+- **Keine Rechteausweitung**: Fenster mit Administratorrechten (UAC / UIPI) melden sauber `ADMIN_UIPI_BLOCKED`; Windows-Sicherheitsgrenzen werden niemals umgangen.
+- **Null Geheimnisse im Repository**: keine API-Keys, `.sde`-Verbindungen, privaten Sprachaufnahmen oder internen Hostnamen.
+- **Stärken & Grenzen**: hervorragend geeignet für Enterprise-Formulare, Menüs, Tool-Ketten, App-übergreifende Workflows und Fang-gestütztes Zeichnen (Snapping); nicht für freie pixelgenaue Bildretusche gedacht.

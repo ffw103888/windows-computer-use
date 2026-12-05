@@ -14,7 +14,8 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-11%20Passed-22C55E)](tests/test_core.py)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-16%20Passed-22C55E)](tests/test_core.py)
+[![Release](https://img.shields.io/badge/Release-v0.4.0-6366F1)](pyproject.toml)
 
 ---
 
@@ -39,9 +40,9 @@
 **`windows-computer-use` は Windows OS レイヤーから最適化しています：**
 
 1. **セマンティック × ビジュアルのハイブリッド位置特定（盲目的な座標推測を排除）**
-   - **Per-Monitor DPI Aware V2 + DWM 拡張フレーム境界**：125% / 150% スケーリング時の座標ズレや 7px ウィンドウ影オフセットを根絶。
-   - **キャッシュ高速化 UI Automation（`UIAutomationCore.dll`）**：WPF / Electron の冗長なノードを枝刈りし、同一 PID のポップアップやコンテキストメニューを捕捉、アイコンの `HelpText` やチェックボックス状態まで取得。
-   - **ネイティブ WinRT OCR ＋ 画像ゼロのセマンティックツール**：`desktop_find_text` / `desktop_click_text` / `desktop_wait_text` がローカルで文字を検出・クリックするため **画像トークン消費ゼロ**。あいまい一致や単語単位の精密な矩形抽出にも対応。
+   - **Per-Monitor DPI Aware V2 ＋ ツールチップ座標ズレ防止 ＋ ステートレス座標空間（`v0.4.0`）**：125% / 150% スケーリングズレ、7px 影オフセット、ホバーツールチップによる意図しない座標シフトを根絶。明示的な `space="window"|"desktop"|"px"`、`click_px`/`drag_px`、および全 `TextMatch` への `screen_center` / `window_norm_center` を提供。
+   - **キャッシュ高速化 ＋ 適応型ゼロ UIA スキップ（`UIAutomationCore.dll`）**：WPF / Electron の冗長ノードを枝刈りし、ポップアップやコンテキストメニューを捕捉。2 回連続で UIA=0 だった自前 GPU ウィンドウ（UE / Blender / Unity 等）はアプリ名をハードコードせず**自動学習でスキップ**（1 ステップ 100–300 ms 短縮）しつつ、OS 標準ダイアログは通常通り検出。
+   - **ネイティブ WinRT OCR ＋ ダーク UI 高コントラスト拡大リトライ（`v0.4.0`）**：`desktop_find_text` / `desktop_click_text` / `desktop_wait_text` が **画像トークン消費ゼロ** で動作。未検出時のみ 2.5×–3.0× の高コントラスト／2×2 タイル拡大 OCR を自動実行し、11px 暗色文字や高彩度ボタンを救出。
 2. **DeepSeek スタイルの永続 Python 実行環境（`desktop_run_code`）**
    - `cua` オブジェクトを永続 REPL に常駐させ、ループ・条件分岐・画面安定待機・アプリ切替を **従来の 20 往復から 1 回のツール呼び出しに圧縮**。`inspect()` で必要なテキストや ROI 切り出し画像だけを選択的に返却し、コンテキスト爆発を防ぎます。
    - エラー時には押下中のキー・マウスボタンを自動で逆順解放。物理キルスイッチ（画面左上隅へ移動 / `Pause` / `Ctrl+Alt+Shift+Q`）でいつでも手動介入可能。
@@ -63,6 +64,8 @@
 | Act 2：ジオプロセシング 9 ツール実行＋パブリック公開 | **約 4 – 6 分** | `clear_first=True` による 1 ステップ入力で約 3 倍高速化 |
 | Act 3：VS Code ライブ実装＋Chrome リロード＆検証 | **63.0 秒** | ウィンドウ間のシームレスなフォーカス切替 |
 | **3 幕フルワークフロー純デスクトップ操作合計** | **9 分 12 秒**（解説待機込み）<br>**約 6 – 7 分**（通常自動ペース） | **熟練 GIS エンジニアの手動操作と同等のスピード**で完全再現可能 |
+
+> **ゼロ UIA GPU ストレステスト（Unreal Engine 5.5）**：暗色 Slate UI（`UIA = 0`）の UE 5.5 上でも完全 GUI でプレイ可能な 3D FPS 射撃場を構築（4 つのブループリント結線＆コンパイル、14 個の物理アクター、PIE 実機検証）。永続 `desktop_run_code` により **14 アクター約 100 個の数値フィールドを 69 秒で一括設定** しました。
 
 ---
 

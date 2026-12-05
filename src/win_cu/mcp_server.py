@@ -345,6 +345,7 @@ def desktop_click(
     element_id: int | None = None,
     x: float | None = None,
     y: float | None = None,
+    space: str = "last",
     button: str = "left",
     clicks: int = 1,
     modifiers: list[str] | None = None,
@@ -353,11 +354,12 @@ def desktop_click(
     settle_ms: int = 350,
     draw_grid: bool = False,
 ) -> list[TextContent | ImageContent]:
-    """Click (or hover) an element by [element_id] from last observation or normalized (x, y) in 0..1000.
+    """Click (or hover) an element by [element_id] or coordinates in explicit `space`.
 
     Args:
         element_id: Numbered tag ID from the latest desktop_observe.
-        x, y: Normalized coordinates (0..1000) within the latest capture rect (fallback for GPU/custom UI).
+        x, y: Coordinates interpreted according to `space`.
+        space: 'last' (0..1000 of latest observe rect), 'window' (0..1000 of clean base window rect, immune to ROI/tooltips), 'desktop' (0..1000 of primary monitor), or 'px' (physical screen pixels).
         button: 'left' | 'right' | 'middle'.
         clicks: 1 for single click, 2 for double click.
         modifiers: Optional held keys during click, e.g. ['ctrl'] or ['shift'].
@@ -369,6 +371,7 @@ def desktop_click(
             element_id=element_id,
             x=x,
             y=y,
+            space=space,
             button=button,
             clicks=clicks,
             modifiers=modifiers,
@@ -387,6 +390,7 @@ def desktop_type(
     element_id: int | None = None,
     x: float | None = None,
     y: float | None = None,
+    space: str = "last",
     clear_first: bool = False,
     press_enter: bool = False,
     method: str = "auto",
@@ -398,6 +402,7 @@ def desktop_type(
     Args:
         text: Text to enter (full Chinese & Unicode support).
         element_id / x, y: Optional input box to click first before typing.
+        space: Coordinate space for x, y ('last' | 'window' | 'desktop' | 'px').
         clear_first: Send Ctrl+A then Backspace before typing.
         press_enter: Press Enter after typing.
         method: 'auto' (direct Unicode for short text, clipboard snapshot paste for long/multiline), 'unicode', or 'clipboard'.
@@ -409,6 +414,7 @@ def desktop_type(
             element_id=element_id,
             x=x,
             y=y,
+            space=space,
             clear_first=clear_first,
             press_enter=press_enter,
             method=method,
@@ -440,6 +446,7 @@ def desktop_drag(
     to_element_id: int | None = None,
     to_x: float | None = None,
     to_y: float | None = None,
+    space: str = "last",
     button: str = "left",
     duration_ms: int = 350,
     modifiers: list[str] | None = None,
@@ -447,7 +454,7 @@ def desktop_drag(
     settle_ms: int = 350,
     draw_grid: bool = False,
 ) -> list[TextContent | ImageContent]:
-    """Smoothly drag mouse between two elements or normalized (0..1000) coordinates (map pan, box select, drag layers)."""
+    """Smoothly drag mouse between two elements or coordinates in `space` ('last'|'window'|'desktop'|'px')."""
     try:
         summary = _engine.drag(
             from_element_id=from_element_id,
@@ -456,6 +463,7 @@ def desktop_drag(
             to_element_id=to_element_id,
             to_x=to_x,
             to_y=to_y,
+            space=space,
             button=button,
             duration_ms=duration_ms,
             modifiers=modifiers,
@@ -474,6 +482,7 @@ def desktop_scroll(
     element_id: int | None = None,
     x: float | None = None,
     y: float | None = None,
+    space: str = "last",
     observe_after: bool = True,
     settle_ms: int = 350,
     draw_grid: bool = False,
@@ -486,6 +495,7 @@ def desktop_scroll(
             element_id=element_id,
             x=x,
             y=y,
+            space=space,
         )
         return _post_action_blocks(
             summary, observe_after=observe_after, settle_ms=settle_ms, draw_grid=draw_grid

@@ -41,6 +41,7 @@ SW_MINIMIZE = 6
 SW_RESTORE = 9
 
 GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_NOACTIVATE = 0x08000000
 
@@ -636,6 +637,22 @@ def list_windows(
     return results
 
 
+def is_tooltip_window(hwnd: int, class_name: str = "", title: str = "") -> bool:
+    """Detect non-interactive hover tooltips / click-through overlays (Win32, WPF, Qt, Slate, etc.)."""
+    cls_l = class_name.lower()
+    if "tooltip" in cls_l:
+        return True
+    try:
+        ex_style = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE))
+    except Exception:
+        return False
+    if ex_style & WS_EX_TRANSPARENT:
+        return True
+    if (ex_style & WS_EX_TOOLWINDOW) and (ex_style & WS_EX_NOACTIVATE) and not title.strip():
+        return True
+    return False
+
+
 def list_pid_windows(pid: int) -> list[WindowInfo]:
     """List ALL visible top-level windows/popups/menus belonging to a PID in Z-order."""
     enable_dpi_awareness()
@@ -659,19 +676,22 @@ def list_pid_windows(pid: int) -> list[WindowInfo]:
         rect = get_window_rect(hwnd)
         if rect.width < 12 or rect.height < 12:
             return True
+        title = get_window_title(hwnd)
+        cls = get_window_class(hwnd)
         results.append(
             WindowInfo(
                 hwnd=int(hwnd),
                 pid=pid,
                 process_name=proc_name,
-                title=get_window_title(hwnd),
-                class_name=get_window_class(hwnd),
+                title=title,
+                class_name=cls,
                 rect=rect,
                 is_minimized=False,
                 is_maximized=bool(user32.IsZoomed(hwnd)),
                 is_foreground=(int(hwnd) == fg_hwnd),
                 is_elevated=elevated,
                 uipi_blocked=uipi_blocked,
+                is_tooltip=is_tooltip_window(int(hwnd), cls, title),
             )
         )
         return True

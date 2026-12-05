@@ -14,7 +14,8 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-11%20Passed-22C55E)](tests/test_core.py)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-16%20Passed-22C55E)](tests/test_core.py)
+[![Release](https://img.shields.io/badge/Release-v0.4.0-6366F1)](pyproject.toml)
 
 ---
 
@@ -39,9 +40,9 @@ Typical computer-use agents send a full-resolution screenshot to an LLM on every
 **`windows-computer-use` solves these pain points at the Windows OS layer:**
 
 1. **Hybrid Semantic + Visual Grounding (No Blind Pixel Guessing)**
-   - **Per-Monitor DPI Aware V2 + DWM Extended Frame Bounds**: eliminates 125%/150% scaling drift and Windows 7px drop-shadow offsets.
-   - **Cache-Backed UI Automation (`UIAutomationCore.dll`)**: prunes noisy WPF/Electron subtrees, captures same-PID floating popups and context menus, and reads icon `HelpText` tooltips & checkbox states.
-   - **Native WinRT OCR + Zero-Image Semantic Tools**: `desktop_find_text`, `desktop_click_text`, and `desktop_wait_text` locate and click labels locally with **zero vision token cost**, including fuzzy matching and tight word-span boxes.
+   - **Per-Monitor DPI Aware V2 + DWM Extended Frame Bounds + Tooltip-Safe Coordinate Spaces (`v0.4.0`)**: eliminates 125%/150% scaling drift, Windows 7px shadow offsets, and hover-tooltip popup drift; supports explicit stateless `space="window"|"desktop"|"px"` plus `click_px`/`drag_px` helpers and dual `screen_center` / `window_norm_center` on every `TextMatch`.
+   - **Cache-Backed & Adaptive UI Automation (`UIAutomationCore.dll`)**: prunes noisy WPF/Electron subtrees, captures same-PID popups/context menus, and **adaptively skips zero-UIA custom GPU windows** after 2 probes (saving 100–300 ms/step on engines like UE/Blender/Unity without hardcoding app names) while preserving native file dialogs.
+   - **Native WinRT OCR + Dark-UI Tiled Upscale Fallback (`v0.4.0`)**: `desktop_find_text`, `desktop_click_text`, and `desktop_wait_text` run locally with **zero vision token cost**; on any miss, automatically retries with high-contrast 2.5×–3.0× upscaled / 2×2 tiled OCR to rescue 11px dark-theme and saturated-button labels.
 2. **DeepSeek-Style Persistent Code Execution (`desktop_run_code`)**
    - Injects a persistent `cua` Python runtime supporting loops, conditionals, state waits, and multi-app switching — **compressing 20 LLM round-trips into 1 call** while projecting only selected text or ROI crops back via `inspect()`.
    - Automatically releases all held mouse buttons and modifier keys in reverse order on error, plus a hardware kill-switch (top-left corner / `Pause` / `Ctrl+Alt+Shift+Q`) for instant human takeover.
@@ -63,6 +64,8 @@ Measured on a full 3-act workflow across **GeoScene Pro 6.1** (complex WPF UI) +
 | Act 2: 9 Geoprocessing tools + public Web Layer publish | **~4 – 6 min** | 3× faster using single-step `clear_first=True` input |
 | Act 3: VS Code live coding + Chrome refresh & trace verify | **63.0 s** | Seamless multi-window focus switching |
 | **Total 3-Act Pure Desktop Operation** | **9 min 12 s** (with demo pauses)<br>**~6 – 7 min** (standard automation) | **On par with an experienced GIS engineer clicking manually**, 100% reproducible |
+
+> **Zero-UIA GPU Stress Test (Unreal Engine 5.5)**: Also verified end-to-end on UE 5.5's dark GPU-rendered Slate UI (`UIA = 0`) — built a playable 3D Sci-Fi FPS arena purely through GUI (4 compiled Blueprints with dragged node pins, 14 physics actors, PIE playtest), including **batch-configuring 14 actors (~100 numeric fields) in 69 seconds** via persistent `desktop_run_code`.
 
 ---
 

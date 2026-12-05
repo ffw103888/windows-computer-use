@@ -14,7 +14,8 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-11%20Passed-22C55E)](tests/test_core.py)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-16%20Passed-22C55E)](tests/test_core.py)
+[![Release](https://img.shields.io/badge/Release-v0.4.0-6366F1)](pyproject.toml)
 
 ---
 
@@ -39,9 +40,9 @@ De nombreuses approches Computer Use envoient une capture plein écran au LLM à
 **`windows-computer-use` traite ces limites au niveau natif de Windows :**
 
 1. **Ancrage hybride sémantique + visuel (sans devinette aveugle de pixels)**
-   - **Per-Monitor DPI Aware V2 + bordures étendues DWM** : supprime les décalages de mise à l'échelle 125 %/150 % et l'offset de 7 px lié aux ombres Windows.
-   - **UI Automation accéléré par cache (`UIAutomationCore.dll`)** : élague les sous-arbres WPF/Electron redondants, capture les menus contextuels et fenêtres flottantes du même PID, et lit les infobulles `HelpText` ainsi que l'état des cases à cocher.
-   - **OCR WinRT natif + outils sémantiques sans image** : `desktop_find_text`, `desktop_click_text` et `desktop_wait_text` localisent et cliquent le texte localement avec **zéro token image**, incluant recherche floue et boîtes serrées par mot.
+   - **Per-Monitor DPI Aware V2 + anti-dérive des infobulles + espaces de coordonnées explicites (`v0.4.0`)** : supprime les décalages DPI 125 %/150 %, l'offset d'ombre de 7 px et la dérive causée par les infobulles au survol ; propose `space="window"|"desktop"|"px"`, `click_px`/`drag_px` ainsi que `screen_center` et `window_norm_center` sur chaque `TextMatch`.
+   - **UI Automation accéléré par cache et adaptatif (`UIAutomationCore.dll`)** : élague les sous-arbres WPF/Electron, capture menus contextuels/popups et **ignore automatiquement les fenêtres GPU sans UIA** après 2 détections nulles (gain de 100–300 ms/étape sur UE/Blender/Unity sans aucun nom codé en dur) tout en conservant les boîtes de dialogue système.
+   - **OCR WinRT natif + relance haute résolution en tuiles pour interfaces sombres (`v0.4.0`)** : `desktop_find_text`, `desktop_click_text` et `desktop_wait_text` fonctionnent localement avec **zéro token image** ; en cas d'échec initial, bascule automatiquement sur un OCR 2,5×–3,0× à fort contraste / tuiles 2×2 pour récupérer les petits textes 11 px et boutons saturés.
 2. **Exécution Python persistante façon DeepSeek (`desktop_run_code`)**
    - Expose l'objet `cua` dans un REPL Python persistant (boucles, conditions, attentes d'état, bascule multi-applications), **réduisant 20 allers-retours LLM à 1 seul appel** tout en ne renvoyant via `inspect()` que les textes ou recadrages ROI utiles.
    - Relâche automatiquement en ordre inverse les touches et boutons maintenus en cas d'erreur, avec arrêt d'urgence physique (coin supérieur gauche / `Pause` / `Ctrl+Alt+Shift+Q`).
@@ -63,6 +64,8 @@ Mesuré sur un scénario complet en 3 actes combinant **GeoScene Pro 6.1** (inte
 | Acte 2 : 9 outils de géotraitement + publication Web publique | **~4 – 6 min** | 3× plus rapide avec saisie directe `clear_first=True` |
 | Acte 3 : Codage live VS Code + rechargement & test Chrome | **63,0 s** | Bascule fluide entre fenêtres |
 | **Total des opérations bureau pures (3 actes)** | **9 min 12 s** (avec pauses démo)<br>**~6 – 7 min** (rythme standard) | **Comparable à un ingénieur SIG expérimenté à la main**, 100 % reproductible |
+
+> **Test de charge GPU sans UIA (Unreal Engine 5.5)** : également validé de bout en bout sur l'interface sombre Slate d'UE 5.5 (`UIA = 0`) — création 100 % GUI d'une arène FPS 3D jouable (4 Blueprints compilés avec câblage de broches, 14 acteurs physiques, test PIE), dont **la configuration par lot de 14 acteurs (~100 champs numériques) en 69 secondes** via `desktop_run_code`.
 
 ---
 

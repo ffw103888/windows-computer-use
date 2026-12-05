@@ -294,5 +294,165 @@ class TestV3RuntimeAndDemoRecorder(unittest.TestCase):
                 self.assertLess(dur_s, 1.25)
 
 
+class TestV04CoordinateSafetyAndAdaptiveEngine(unittest.TestCase):
+    def test_v04_tooltip_does_not_expand_capture_rect(self) -> None:
+        from unittest import mock
+        from win_cu.models import WindowInfo
+
+        eng = DesktopEngine()
+        main_win = WindowInfo(
+            hwnd=1001, pid=4242, process_name="App.exe", title="Main",
+            class_name="CustomWnd", rect=Rect(0, 0, 1920, 1040),
+            is_minimized=False, is_maximized=True, is_foreground=True,
+            is_elevated=False, uipi_blocked=False, is_tooltip=False,
+        )
+        tooltip_win = WindowInfo(
+            hwnd=1002, pid=4242, process_name="App.exe", title="",
+            class_name="CustomWnd", rect=Rect(1400, 990, 1880, 1080),
+            is_minimized=False, is_maximized=False, is_foreground=False,
+            is_elevated=False, uipi_blocked=False, is_tooltip=True,
+        )
+        menu_win = WindowInfo(
+            hwnd=1003, pid=4242, process_name="App.exe", title="ContextMenu",
+            class_name="MenuWnd", rect=Rect(1400, 990, 1880, 1080),
+            is_minimized=False, is_maximized=False, is_foreground=False,
+            is_elevated=False, uipi_blocked=False, is_tooltip=False,
+        )
+
+        vs = Rect(0, 0, 1920, 1080)
+        with (
+            mock.patch.object(eng, "resolve_window", return_value=main_win),
+            mock.patch("win_cu.win32_api.get_virtual_screen_rect", return_value=vs),
+            mock.patch("win_cu.win32_api.list_pid_windows", return_value=[main_win, tooltip_win]),
+        ):
+            _w, base_r, cap_r, _z, targets, popups = eng._resolve_capture_context(scope="window")
+            # Hover tooltip MUST NOT expand capture_rect from 1040 -> 1080!
+            self.assertEqual(base_r, Rect(0, 0, 1920, 1040))
+            self.assertEqual(cap_r, Rect(0, 0, 1920, 1040))
+            self.assertEqual(popups, 0)
+            self.assertEqual(targets, [(1001, False)])
+
+        with (
+            mock.patch.object(eng, "resolve_window", return_value=main_win),
+            mock.patch("win_cu.win32_api.get_virtual_screen_rect", return_value=vs),
+            mock.patch("win_cu.win32_api.list_pid_windows", return_value=[main_win, menu_win]),
+        ):
+            _w, base_r, cap_r, _z, targets, popups = eng._resolve_capture_context(scope="window")
+            # Genuine interactive menu popup still expands capture_rect while base_rect stays clean!
+            self.assertEqual(base_r, Rect(0, 0, 1920, 1040))
+            self.assertEqual(cap_r, Rect(0, 0, 1920, 1080))
+            self.assertEqual(popups, 1)
+            self.assertIn((1003, True), targets)
+
+    def test_v04_stateless_coord_spaces_and_text_match_coords(self) -> None:
+        from unittest import mock
+        from win_cu.models import Observation, TextMatch, WindowInfo
+
+        eng = DesktopEngine()
+        main_win = WindowInfo(
+            hwnd=2001, pid=9000, process_name="App.exe", title="App",
+            class_name="Wnd", rect=Rect(0, 0, 1920, 1040),
+            is_minimized=False, is_maximized=True, is_foreground=True,
+            is_elevated=False,
+        )
+        # Simulate a prior zoomed ROI observation (right pane only)
+        eng.last_observation = Observation(
+            timestamp=1.0,
+            capture_rect=Rect(1500, 200, 1920, 800),
+            image_width=420,
+            image_height=600,
+            annotated_image_path="roi.png",
+            target_window=main_win,
+            base_rect=Rect(0, 0, 1920, 1040),
+            is_zoomed=True,
+        )
+
+        # 1. space='px' always maps raw physical screen pixels directly
+        px, py, _ = eng.resolve_point(x=1234, y=567, space="px")
+        self.assertEqual((px, py), (1234, 567))
+
+        # 2. space='window' ignores the stale ROI zoom and resolves against 1920x1040!
+        with (
+            mock.patch.object(eng, "resolve_window", return_value=main_win),
+            mock.patch("win_cu.win32_api.get_virtual_screen_rect", return_value=Rect(0, 0, 1920, 1080)),
+        ):
+            wx, wy, _ = eng.resolve_point(x=500, y=500, space="window")
+            self.assertAlmostEqual(wx, 960, delta=2)
+            self.assertAlmostEqual(wy, 520, delta=2)
+
+        # 3. space='last' preserves backward-compatible ROI mapping
+        lx, ly, _ = eng.resolve_point(x=500, y=500, space="last")
+        self.assertAlmostEqual(lx, 1710, delta=2)
+        self.assertAlmostEqual(ly, 500, delta=2)
+
+        # 4. TextMatch auto-populates screen_center and exposes window_norm_center
+        tm = TextMatch(
+            text="Run", line_text="Run", rect=Rect(1800, 960, 1900, 1000),
+            norm_center=(850, 900), window_norm_center=(964, 942),
+        )
+        self.assertEqual(tm.screen_center, (1850, 980))
+        self.assertIn("win=(964,942)", tm.compact_line(1))
+        self.assertIn("px=(1850,980)", tm.compact_line(1))
+
+    def test_v04_adaptive_zero_uia_skip_and_popup_preservation(self) -> None:
+        from win_cu.models import WindowInfo
+
+        eng = DesktopEngine()
+        gpu_win = WindowInfo(
+            hwnd=3001, pid=7777, process_name="CustomEngine.exe", title="Editor",
+            class_name="CustomGPUWindow", rect=Rect(0, 0, 1920, 1040),
+            is_minimized=False, is_maximized=True, is_foreground=True,
+            is_elevated=False,
+        )
+        targets = [(3001, False), (3002, True)]
+
+        # Before 2 zero-element full-window probes, main HWND is kept
+        self.assertEqual(eng._filter_uia_targets(gpu_win, targets), targets)
+        eng._record_uia_probe(gpu_win, is_zoomed=False, popup_count=0, element_count=0)
+        self.assertEqual(eng._filter_uia_targets(gpu_win, targets), targets)
+
+        # After 2nd consecutive zero-UIA probe, main HWND is skipped while popup HWND is preserved!
+        eng._record_uia_probe(gpu_win, is_zoomed=False, popup_count=0, element_count=0)
+        self.assertEqual(eng._filter_uia_targets(gpu_win, targets), [(3002, True)])
+
+        # reset_adaptive_cache() clears learned skips
+        eng.reset_adaptive_cache()
+        self.assertEqual(eng._filter_uia_targets(gpu_win, targets), targets)
+
+    def test_v04_observation_repr_truncates_image_bytes(self) -> None:
+        from win_cu.models import Observation
+
+        obs = Observation(
+            timestamp=1.0,
+            capture_rect=Rect(0, 0, 1920, 1040),
+            image_width=1280,
+            image_height=693,
+            annotated_image_path="shot.png",
+            annotated_image_bytes=b"\x89PNG" + b"0" * (512 * 1024 - 4),
+            image_format="png",
+        )
+        rep = repr(obs)
+        self.assertLess(len(rep), 320)
+        self.assertIn("<bytes: 512.0KB>", rep)
+        self.assertNotIn("\\x89PNG", rep)
+
+    def test_v04_dark_ui_ocr_preprocessing_and_facade_px_helpers(self) -> None:
+        from PIL import ImageStat
+
+        # Dark image (mean luminance ~28) must invert cleanly to light background for WinRT OCR
+        dark = Image.new("RGB", (200, 60), (24, 28, 34))
+        enhanced = ocr_engine.preprocess_for_ocr(dark)
+        self.assertGreater(ImageStat.Stat(enhanced).mean[0], 180.0)
+
+        # Facade exposes click_px, drag_px, type_px, scroll_px and MCP tools accept `space`
+        import inspect
+        eng = DesktopEngine()
+        fac = code_runtime.CuaFacade(eng)
+        for m in ("click_px", "drag_px", "type_px", "scroll_px"):
+            self.assertTrue(hasattr(fac, m), f"CuaFacade missing {m}")
+        for fn in (mcp_server.desktop_click, mcp_server.desktop_type, mcp_server.desktop_drag, mcp_server.desktop_scroll):
+            self.assertIn("space", inspect.signature(fn).parameters)
+
+
 if __name__ == "__main__":
     unittest.main()

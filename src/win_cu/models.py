@@ -124,6 +124,7 @@ class WindowInfo:
     is_foreground: bool
     is_elevated: bool
     uipi_blocked: bool = False
+    is_tooltip: bool = False
 
     def compact_line(self) -> str:
         flags: list[str] = []
@@ -213,6 +214,12 @@ class TextMatch:
     norm_center: tuple[int, int]
     source: str = "OCR"  # "UIA" | "OCR"
     score: float = 1.0
+    screen_center: tuple[int, int] = (0, 0)
+    window_norm_center: tuple[int, int] | None = None
+
+    def __post_init__(self) -> None:
+        if self.screen_center == (0, 0) and self.rect.is_valid:
+            self.screen_center = self.rect.center
 
     def compact_line(self, index: int) -> str:
         t = " ".join(self.text.split())
@@ -225,7 +232,15 @@ class TextMatch:
                 lt = lt[:55] + "…"
             extra = f' | line="{lt}"'
         fuzzy_tag = f" ~fuzzy={self.score:.2f}" if self.score < 1.0 else ""
-        return f'[{index}] <{self.source}> "{t}" ({self.norm_center[0]},{self.norm_center[1]}) px=({self.rect.center[0]},{self.rect.center[1]}){fuzzy_tag}{extra}'
+        win_tag = (
+            f" win=({self.window_norm_center[0]},{self.window_norm_center[1]})"
+            if self.window_norm_center is not None and self.window_norm_center != self.norm_center
+            else ""
+        )
+        return (
+            f'[{index}] <{self.source}> "{t}" ({self.norm_center[0]},{self.norm_center[1]}){win_tag} '
+            f'px=({self.screen_center[0]},{self.screen_center[1]}){fuzzy_tag}{extra}'
+        )
 
 
 @dataclass
@@ -238,6 +253,7 @@ class Observation:
     annotated_image_bytes: bytes | None = None
     image_format: str = "jpeg"
     target_window: WindowInfo | None = None
+    base_rect: Rect | None = None
     elements: list[UIElement] = field(default_factory=list)
     ocr_lines: list[Any] = field(default_factory=list)
     popup_count: int = 0
@@ -247,6 +263,22 @@ class Observation:
     unchanged: bool = False
     is_zoomed: bool = False
     note: str = ""
+
+    def __repr__(self) -> str:
+        img_tag = (
+            f"<bytes: {len(self.annotated_image_bytes) / 1024.0:.1f}KB>"
+            if self.annotated_image_bytes is not None
+            else "None"
+        )
+        win_tag = self.target_window.process_name if self.target_window else None
+        return (
+            f"Observation(capture={self.capture_rect.width}x{self.capture_rect.height}"
+            f"@{self.capture_rect.left},{self.capture_rect.top}, "
+            f"window={win_tag!r}, elements={len(self.elements)}, ocr_lines={len(self.ocr_lines)}, "
+            f"popups={self.popup_count}, zoomed={self.is_zoomed}, "
+            f"image={self.image_width}x{self.image_height} {self.image_format} {img_tag}, "
+            f"path={self.annotated_image_path!r})"
+        )
 
     def element_by_id(self, element_id: int) -> UIElement | None:
         for elem in self.elements:

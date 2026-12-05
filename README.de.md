@@ -14,7 +14,8 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-11%20Passed-22C55E)](tests/test_core.py)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-16%20Passed-22C55E)](tests/test_core.py)
+[![Release](https://img.shields.io/badge/Release-v0.4.0-6366F1)](pyproject.toml)
 
 ---
 
@@ -39,9 +40,9 @@ Viele Computer-Use-Ansätze senden bei jedem Klick einen Vollbild-Screenshot an 
 **`windows-computer-use` löst diese Probleme direkt auf Windows-Systemebene:**
 
 1. **Hybrides semantisches + visuelles Grounding (kein blindes Pixelraten)**
-   - **Per-Monitor DPI Aware V2 + DWM Extended Frame Bounds**: beseitigt 125 %/150 %-Skalierungsabweichungen und den 7-px-Schattenversatz von Windows-Fenstern.
-   - **Cache-beschleunigte UI Automation (`UIAutomationCore.dll`)**: beschneidet überflüssige WPF-/Electron-Knoten, erfasst Popups und Kontextmenüs derselben PID und liest `HelpText`-Tooltips sowie Checkbox-Zustände aus.
-   - **Natives WinRT-OCR + bildfreie Semantik-Tools**: `desktop_find_text`, `desktop_click_text` und `desktop_wait_text` finden und klicken Beschriftungen lokal mit **null Bild-Tokens**, inklusive Fuzzy-Matching und exakter Wort-Bounding-Box.
+   - **Per-Monitor DPI Aware V2 + Tooltip-Schutz + zustandslose Koordinatenräume (`v0.4.0`)**: beseitigt 125 %/150 %-Skalierungsabweichungen, 7-px-Schattenversatz und Koordinatendrift durch Hover-Tooltips; bietet explizites `space="window"|"desktop"|"px"`, `click_px`/`drag_px` sowie `screen_center` & `window_norm_center` auf jedem `TextMatch`.
+   - **Cache-beschleunigte & adaptive UI Automation (`UIAutomationCore.dll`)**: beschneidet WPF-/Electron-Knoten, erfasst Popups/Kontextmenüs und **überspringt GPU-Fenster mit 0 UIA-Elementen adaptiv** nach 2 Prüfungen (spart 100–300 ms/Schritt bei UE/Blender/Unity ohne hartkodierte App-Namen), während native Dateidialoge weiterhin erfasst werden.
+   - **Natives WinRT-OCR + kontrastreiches Kachel-Upscaling bei Fehlschlag (`v0.4.0`)**: `desktop_find_text`, `desktop_click_text` und `desktop_wait_text` arbeiten lokal mit **null Bild-Tokens**; bei einem Miss erfolgt automatisch ein zweiter 2,5×–3,0×-OCR-Durchlauf (bzw. 2×2-Kachelung mit Kontrastverstärkung) für kleine 11-px-Dark-UI-Texte und farbige Buttons.
 2. **Persistente Python-Ausführung im DeepSeek-Stil (`desktop_run_code`)**
    - Stellt das `cua`-Objekt in einer persistenten Python-REPL für Schleifen, Bedingungen, Status-Warten und App-Wechsel bereit — **reduziert 20 LLM-Roundtrips auf 1 Aufruf** und gibt über `inspect()` nur gezielte Texte oder ROI-Ausschnitte zurück.
    - Löst bei Fehlern automatisch alle gedrückten Tasten und Maustasten in umgekehrter Reihenfolge und bietet einen physischen Kill-Switch (linke obere Bildschirmecke / `Pause` / `Ctrl+Alt+Shift+Q`).
@@ -63,6 +64,8 @@ Gemessen an einem vollständigen 3-Akt-Workflow über **GeoScene Pro 6.1** (komp
 | Akt 2: 9 Geoprocessing-Tools + öffentlicher Publish | **~4 – 6 Min.** | ~3× schneller durch einstufiges `clear_first=True` |
 | Akt 3: VS Code Live-Coding + Chrome-Neuladen & Test | **63,0 s** | Nahtloser Fensterwechsel |
 | **Gesamte reine Desktop-Bedienung (3 Akte)** | **9 Min. 12 s** (mit Demo-Pausen)<br>**~6 – 7 Min.** (Standard-Tempo) | **Auf Augenhöhe mit erfahrenen GIS-Ingenieuren per Hand**, 100 % reproduzierbar |
+
+> **Zero-UIA-GPU-Stresstest (Unreal Engine 5.5)**: Ebenfalls End-to-End auf der dunklen GPU-Slate-Oberfläche von UE 5.5 (`UIA = 0`) verifiziert — Bau einer spielbaren 3D-FPS-Arena rein per GUI (4 kompilierte Blueprints mit gezogenem Pin-Wiring, 14 Physik-Actors, PIE-Playtest), inklusive **Batch-Konfiguration von 14 Actors (~100 Zahlenfelder) in 69 Sekunden** per persistentem `desktop_run_code`.
 
 ---
 

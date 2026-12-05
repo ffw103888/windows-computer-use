@@ -14,7 +14,8 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-11%20Passed-22C55E)](tests/test_core.py)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-16%20Passed-22C55E)](tests/test_core.py)
+[![Release](https://img.shields.io/badge/Release-v0.4.0-6366F1)](pyproject.toml)
 
 ---
 
@@ -39,9 +40,9 @@
 **`windows-computer-use` 针对 Windows 原生软件做了深度工程优化：**
 
 1. **视觉 + 语义双定位（绝不盲猜像素）**
-   - **Per-Monitor DPI Aware V2 + DWM 真实边框**：根治 Windows 125% / 150% 缩放偏移与 7px 窗口阴影错位。
-   - **缓存加速 UI Automation（`UIAutomationCore.dll`）**：自动剪枝 WPF / Electron 冗余节点、穿透同进程悬浮弹窗与右键菜单、提取图标 `HelpText` 与复选框状态。
-   - **原生 WinRT 中文 OCR + 零图片语义工具**：`desktop_find_text` / `desktop_click_text` / `desktop_wait_text` 直接在本地找字点击，**零图像 Token 消耗**；支持模糊纠错与紧凑词框定位。
+   - **Per-Monitor DPI Aware V2 + 防悬浮 Tooltip 漂移 + 无状态坐标空间（`v0.4.0`）**：根治 Windows 125% / 150% 缩放偏移、7px 窗口阴影错位及悬停 Tooltip 撑大截图区引发的坐标漂移；提供显式 `space="window"|"desktop"|"px"` 与 `click_px`/`drag_px` 绝对像素接口，所有 `TextMatch` 同时携带 `screen_center` 与 `window_norm_center`。
+   - **缓存加速 + 自适应零 UIA 探测（`UIAutomationCore.dll`）**：自动剪枝 WPF / Electron 冗余节点、穿透同进程弹窗与右键菜单；对连续 2 次全窗返回 0 元素的自绘 GPU 窗口（如 UE / Blender / Unity）**自动学习跳过主窗 UIA**（单步省 100–300 ms，零软件名硬编码），同时保留原生文件对话框扫描。
+   - **原生 WinRT 中文 OCR + 深色小字高对比放大兜底（`v0.4.0`）**：`desktop_find_text` / `desktop_click_text` / `desktop_wait_text` 本地找字点击**零图像 Token 消耗**；首次未命中时自动触发 2.5×–3.0× 高对比度/2×2 分块放大重扫，稳定救回深色界面 11px 小字与高饱和彩底白字按钮。
 2. **DeepSeek 风格持久化代码执行（`desktop_run_code`）**
    - 把 `cua` 对象注入持久 Python REPL，支持循环、条件判断、状态等待、多软件切换，**把原本 20 轮 LLM 往返压缩成 1 轮调用**；配合 `inspect()` 按需投影少量关键文本/ROI 截图，彻底告别上下文爆炸。
    - 报错时自动逆序释放按住的键鼠状态，并内置物理 Kill-Switch（鼠标甩左上角 / `Pause` / `Ctrl+Alt+Shift+Q`）随时人工接管。
@@ -63,6 +64,8 @@
 | Act 2：9 个地理处理工具 + 共享发布（纯 GUI 点击） | **约 4 – 6 分钟** | 采用 `clear_first=True` 一步填参后提速约 3 倍 |
 | Act 3：VS Code 现场写代码保存 + Chrome 刷新验证 | **63.0 秒** | 跨应用无缝焦点切换 |
 | **全流程 3 幕纯桌面操作总计** | **9 分 12 秒**（带讲解停顿）<br>**约 6 – 7 分钟**（常规自动节奏） | **与熟练 GIS 工程师手工操作速度基本持平**，且可复现、零手滑 |
+
+> **零 UIA 自绘界面压测（Unreal Engine 5.5）**：已进一步在 UE 5.5 深色 Slate GPU 界面（全程 `UIA = 0`）完成纯 GUI 压测——从空白工程搭建可玩 3D FPS 靶场（4 个纯 GUI 拖拽连线编译通过的蓝图、14 个带物理的场景物件及 PIE 实机试玩），其中借助持久化 `desktop_run_code` **仅用 69 秒一次性批量配置完 14 个 Actor 近 100 个属性框**。
 
 ---
 

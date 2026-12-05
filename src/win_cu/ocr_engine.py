@@ -10,7 +10,7 @@ import re
 import time
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageFilter, ImageOps, ImageStat
 
 from .models import Rect
 
@@ -103,16 +103,28 @@ def _run_ocr_on_worker(
     return asyncio.run(_recognize_async(rgba_bytes, width, height, language_tag=language_tag))
 
 
+def preprocess_for_ocr(img: Image.Image) -> Image.Image:
+    """Generic high-contrast luminance enhancement for small dark-theme or colored-button UI text."""
+    gray = img.convert("L")
+    mean_luma = float(ImageStat.Stat(gray).mean[0])
+    if mean_luma < 120.0:
+        gray = ImageOps.invert(gray)
+    enhanced = ImageOps.autocontrast(gray, cutoff=1)
+    return enhanced.filter(ImageFilter.SHARPEN)
+
+
 def recognize_image(
     img: Image.Image,
     origin_rect: Rect,
     scale: float | None = None,
     language_tag: str | None = None,
+    enhance: bool = False,
 ) -> tuple[list[OCRLine], int]:
     """Run native Windows WinRT OCR on a PIL Image captured from `origin_rect`.
 
     Automatically upscales small UI captures (2x for <=1100px, 1.5x for <=2200px) so
     12px Chinese/English desktop UI fonts recognize accurately.
+    When `enhance=True`, applies automatic dark-UI inversion + autocontrast + sharpen.
     Returns (lines_in_reading_order, elapsed_ms).
     """
     t0 = time.perf_counter()
@@ -122,6 +134,8 @@ def recognize_image(
     src_w, src_h = img.size
     if src_w < 4 or src_h < 4:
         return [], 0
+
+    base_img = preprocess_for_ocr(img) if enhance else img
 
     if scale is None:
         max_side = max(src_w, src_h)
@@ -141,11 +155,11 @@ def recognize_image(
     if scale > 1.01:
         proc_w = max(1, int(round(src_w * scale)))
         proc_h = max(1, int(round(src_h * scale)))
-        work = img.resize((proc_w, proc_h), Image.Resampling.LANCZOS).convert("RGBA")
+        work = base_img.resize((proc_w, proc_h), Image.Resampling.LANCZOS).convert("RGBA")
     else:
         scale = 1.0
         proc_w, proc_h = src_w, src_h
-        work = img.convert("RGBA")
+        work = base_img.convert("RGBA")
 
     rgba_bytes = work.tobytes()
     future = _ocr_executor.submit(_run_ocr_on_worker, rgba_bytes, proc_w, proc_h, language_tag)
@@ -190,6 +204,71 @@ def recognize_image(
     lines.sort(key=lambda l: (l.rect.top // 16, l.rect.left))
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     return lines, elapsed_ms
+
+
+def recognize_tiled(
+    img: Image.Image,
+    origin_rect: Rect,
+    scale: float = 2.5,
+    enhance: bool = True,
+    language_tag: str | None = None,
+) -> tuple[list[OCRLine], int]:
+    """Run high-resolution 2x2 overlapping quadrant OCR on large captures (>1100px).
+
+    Rescues small (10-12px) dark-theme or saturated-button text across full-HD windows
+    without exceeding WinRT's bitmap dimension cap.
+    """
+    t0 = time.perf_counter()
+    w, h = img.size
+    if max(w, h) <= 1100:
+        return recognize_image(img, origin_rect, scale=min(3.0, max(2.5, scale)), language_tag=language_tag, enhance=enhance)
+
+    mx, my = w // 2, h // 2
+    ox = max(16, int(w * 0.04))
+    oy = max(16, int(h * 0.04))
+    tiles = [
+        (0, 0, min(w, mx + ox), min(h, my + oy)),
+        (max(0, mx - ox), 0, w, min(h, my + oy)),
+        (0, max(0, my - oy), min(w, mx + ox), h),
+        (max(0, mx - ox), max(0, my - oy), w, h),
+    ]
+    px_x = origin_rect.width / max(1.0, float(w))
+    px_y = origin_rect.height / max(1.0, float(h))
+
+    collected: list[OCRLine] = []
+    for x1, y1, x2, y2 in tiles:
+        sub_img = img.crop((x1, y1, x2, y2))
+        sub_origin = Rect(
+            origin_rect.left + int(round(x1 * px_x)),
+            origin_rect.top + int(round(y1 * px_y)),
+            origin_rect.left + int(round(x2 * px_x)),
+            origin_rect.top + int(round(y2 * px_y)),
+        )
+        t_lines, _ = recognize_image(
+            sub_img,
+            sub_origin,
+            scale=scale,
+            language_tag=language_tag,
+            enhance=enhance,
+        )
+        for ln in t_lines:
+            ln.norm_center = origin_rect.point_to_normalized(*ln.rect.center)
+            collected.append(ln)
+
+    # Deduplicate overlapping seam detections
+    deduped: list[OCRLine] = []
+    for ln in collected:
+        cx, cy = ln.rect.center
+        if not any(
+            abs(cx - k.rect.center[0]) <= 12
+            and abs(cy - k.rect.center[1]) <= 12
+            and _normalize_for_match(ln.text) == _normalize_for_match(k.text)
+            for k in deduped
+        ):
+            deduped.append(ln)
+
+    deduped.sort(key=lambda l: (l.rect.top // 16, l.rect.left))
+    return deduped, int((time.perf_counter() - t0) * 1000)
 
 
 _PUNCT_TRANS = str.maketrans({

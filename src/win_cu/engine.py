@@ -38,7 +38,51 @@ class DesktopEngine:
         self._last_scope: str = "window"
         self.allowed_processes: set[str] = set()  # Empty means unrestricted
         self._shot_counter = 0
+        self.adaptive_uia: bool = True
+        self._uia_zero_streaks: dict[tuple[int, str], int] = {}
+        self._adaptive_skip_uia: set[tuple[int, str]] = set()
         self.demo = DemoRecorder()
+
+    def reset_adaptive_cache(self) -> None:
+        """Clear learned zero-UIA window heuristics (e.g. on desktop_reset)."""
+        self._uia_zero_streaks.clear()
+        self._adaptive_skip_uia.clear()
+
+    def _filter_uia_targets(
+        self,
+        win: WindowInfo | None,
+        scan_targets: list[tuple[int, bool]],
+        force_uia: bool = False,
+    ) -> list[tuple[int, bool]]:
+        """Drop main HWNDs adaptively learned to expose 0 UIA elements, while keeping popups/dialogs."""
+        if not self.adaptive_uia or force_uia or win is None:
+            return scan_targets
+        key = (win.pid, win.class_name)
+        if key not in self._adaptive_skip_uia:
+            return scan_targets
+        return [(h, is_pop) for (h, is_pop) in scan_targets if is_pop or h != win.hwnd]
+
+    def _record_uia_probe(
+        self,
+        win: WindowInfo | None,
+        is_zoomed: bool,
+        popup_count: int,
+        element_count: int,
+    ) -> None:
+        """Learn per-(pid, class_name) whether a custom-rendered window exposes zero UIA elements."""
+        if not self.adaptive_uia or win is None or is_zoomed or popup_count > 0:
+            return
+        if win.class_name in ("Progman", "WorkerW", "#32770"):
+            return
+        key = (win.pid, win.class_name)
+        if element_count > 0:
+            self._uia_zero_streaks.pop(key, None)
+            self._adaptive_skip_uia.discard(key)
+        else:
+            streak = self._uia_zero_streaks.get(key, 0) + 1
+            self._uia_zero_streaks[key] = streak
+            if streak >= 2:
+                self._adaptive_skip_uia.add(key)
 
     # ------------------------------------------------------------------
     # Window Discovery & Focus
@@ -147,8 +191,8 @@ class DesktopEngine:
         monitor_index: int = 0,
         region: list[float] | None = None,
         focus_first: bool = False,
-    ) -> tuple[WindowInfo | None, Rect, bool, list[tuple[int, bool]], int]:
-        """Resolve (target_window, screen_clamped_capture_rect, is_zoomed, scan_targets, popup_count)."""
+    ) -> tuple[WindowInfo | None, Rect, Rect, bool, list[tuple[int, bool]], int]:
+        """Resolve (target_window, base_rect, screen_clamped_capture_rect, is_zoomed, scan_targets, popup_count)."""
         win: WindowInfo | None = None
         if scope == "window":
             win = self.resolve_window(
@@ -189,7 +233,7 @@ class DesktopEngine:
         else:
             capture_rect = base_rect
 
-        # Discover same-PID popups/menus/dialogs or Desktop icons
+        # Discover same-PID interactive popups/menus/dialogs (strictly ignore hover tooltips!)
         scan_targets: list[tuple[int, bool]] = []
         popup_count = 0
         if scope in ("screen", "monitor"):
@@ -210,6 +254,9 @@ class DesktopEngine:
                 for pw in pid_wins:
                     is_popup = pw.hwnd != win.hwnd
                     if is_popup:
+                        # Non-interactive hover tooltips MUST NOT expand capture_rect or shift coords!
+                        if pw.is_tooltip:
+                            continue
                         popup_count += 1
                         if (
                             not is_zoomed
@@ -236,7 +283,7 @@ class DesktopEngine:
         clamped = capture_rect.clip(vs)
         if clamped.is_valid:
             capture_rect = clamped
-        return win, capture_rect, is_zoomed, scan_targets, popup_count
+        return win, base_rect, capture_rect, is_zoomed, scan_targets, popup_count
 
     # ------------------------------------------------------------------
     # Observation (PID-aware UIA + WinRT OCR + SoM + Zoom + Frame Diff)
@@ -261,7 +308,7 @@ class DesktopEngine:
         unchanged_threshold: float = 0.25,
         save_clean_to: str | None = None,
     ) -> Observation:
-        win, capture_rect, is_zoomed, scan_targets, popup_count = self._resolve_capture_context(
+        win, base_rect, capture_rect, is_zoomed, scan_targets, popup_count = self._resolve_capture_context(
             scope=scope,
             hwnd=hwnd,
             title_contains=title_contains,
@@ -311,6 +358,7 @@ class DesktopEngine:
                 annotated_image_bytes=None,
                 image_format=self.last_observation.image_format,
                 target_window=win,
+                base_rect=base_rect,
                 elements=self.last_observation.elements,
                 ocr_lines=self.last_observation.ocr_lines,
                 popup_count=popup_count,
@@ -322,17 +370,20 @@ class DesktopEngine:
                 note=f"Screen unchanged (diff={diff_pct}%). Reusing previous observation.",
             )
 
-        # Scan UIA elements (region-seeded on zoomed ROIs so deep WPF panes are reached fast)
+        # Scan UIA elements (adaptively skips windows proven to expose 0 UIA elements, while still scanning popups)
         elements: list[UIElement] = []
         uia_ms = 0
         if include_uia and scan_targets:
-            elements, uia_ms = uia_scanner.scan_hwnds(
-                scan_targets,
-                capture_rect=capture_rect,
-                max_elements=max_elements,
-                timeout_ms=(450 if is_zoomed else 750),
-                seed_from_region=is_zoomed,
-            )
+            effective_targets = self._filter_uia_targets(win, scan_targets)
+            if effective_targets:
+                elements, uia_ms = uia_scanner.scan_hwnds(
+                    effective_targets,
+                    capture_rect=capture_rect,
+                    max_elements=max_elements,
+                    timeout_ms=(450 if is_zoomed else 750),
+                    seed_from_region=is_zoomed,
+                )
+                self._record_uia_probe(win, is_zoomed, popup_count, len(elements))
 
         # Optional / Auto WinRT OCR (triggers automatically on zoomed ROIs with sparse UIA!)
         ocr_mode = (
@@ -380,6 +431,7 @@ class DesktopEngine:
             annotated_image_bytes=img_bytes,
             image_format=img_fmt,
             target_window=win,
+            base_rect=base_rect,
             elements=elements,
             ocr_lines=ocr_lines,
             popup_count=popup_count,
@@ -471,11 +523,24 @@ class DesktopEngine:
             return fg.rect
         return win32_api.get_primary_monitor_rect()
 
+    def _resolve_window_rect(self) -> Rect:
+        """Return the active target window's clean base rect (unaffected by tooltips or ROI zoom)."""
+        vs = win32_api.get_virtual_screen_rect()
+        win = self.resolve_window()
+        if win and not win.is_minimized and win.rect.is_valid:
+            clipped = win.rect.clip(vs)
+            if clipped.is_valid:
+                return clipped
+        if self.last_observation is not None and self.last_observation.base_rect is not None:
+            return self.last_observation.base_rect
+        return win32_api.get_primary_monitor_rect()
+
     def resolve_point(
         self,
         element_id: int | None = None,
         x: float | None = None,
         y: float | None = None,
+        space: str = "last",  # "last" | "window" | "desktop" | "px"
     ) -> tuple[int, int, str]:
         if element_id is not None:
             if self.last_observation is None:
@@ -488,10 +553,24 @@ class DesktopEngine:
             px, py = elem.rect.center
             return px, py, f"element [{elem.id}] {elem.short_type} '{elem.name}'"
         if x is not None and y is not None:
-            rect = self._ensure_capture_rect()
-            px, py = rect.normalized_to_point(x, y)
-            return px, py, f"norm({int(x)},{int(y)}) -> px({px},{py})"
-        raise ValueError("Provide either element_id or both x and y (0..1000).")
+            sp = (space or "last").lower().strip()
+            if sp in ("px", "pixel", "pixels"):
+                px, py = int(round(float(x))), int(round(float(y)))
+                return px, py, f"px({px},{py})"
+            if sp == "window":
+                rect = self._resolve_window_rect()
+                px, py = rect.normalized_to_point(x, y)
+                return px, py, f"win_norm({int(x)},{int(y)}) -> px({px},{py})"
+            if sp in ("desktop", "screen"):
+                rect = win32_api.get_primary_monitor_rect()
+                px, py = rect.normalized_to_point(x, y)
+                return px, py, f"desk_norm({int(x)},{int(y)}) -> px({px},{py})"
+            if sp == "last":
+                rect = self._ensure_capture_rect()
+                px, py = rect.normalized_to_point(x, y)
+                return px, py, f"norm({int(x)},{int(y)}) -> px({px},{py})"
+            raise ValueError(f"Unknown coordinate space {space!r} (expected 'last'|'window'|'desktop'|'px').")
+        raise ValueError("Provide either element_id or both x and y.")
 
     def _preflight_target(self, auto_refocus: bool = True) -> None:
         input_driver.check_safety_guard()
@@ -540,14 +619,15 @@ class DesktopEngine:
 
         OCR pass order:
           1. Default-scale exact/substring search.
-          2. If a query misses and max(width, height) <= 1100, retry ONCE at 3.0x scale (reusing raw_img).
-          3. If still missed and fuzzy=True, run sliding-window fuzzy matching (len >= 3) over both OCR passes.
+          2. If any query misses, retry ONCE with high-contrast upscaled OCR (3.0x on ROIs <=1100px,
+             or 2x2 overlapping tiled 2.5x on full windows >1100px) to rescue small dark/colored-button text.
+          3. If still missed and fuzzy=True, run sliding-window fuzzy matching (len >= 3) over all OCR passes.
         """
         queries = [q.strip() for q in query.split("|") if q.strip()]
         if not queries:
             raise ValueError("query must be non-empty.")
 
-        _win, capture_rect, is_zoomed, scan_targets, _popups = self._resolve_capture_context(
+        win, base_rect, capture_rect, is_zoomed, scan_targets, popup_count = self._resolve_capture_context(
             scope=scope,
             hwnd=hwnd,
             title_contains=title_contains,
@@ -556,45 +636,62 @@ class DesktopEngine:
             focus_first=False,
         )
 
+        def _make_match(
+            text: str, line_text: str, rect_px: Rect, source: str, score: float
+        ) -> TextMatch:
+            cx, cy = rect_px.center
+            return TextMatch(
+                text=text,
+                line_text=line_text,
+                rect=rect_px,
+                norm_center=capture_rect.point_to_normalized(cx, cy),
+                source=source,
+                score=score,
+                screen_center=(cx, cy),
+                window_norm_center=base_rect.point_to_normalized(cx, cy),
+            )
+
         matches: list[TextMatch] = []
         matched_queries: set[str] = set()
         uia_ms = 0
         ocr_ms = 0
 
-        # 1. Fast UIA text search (if enabled)
+        # 1. Fast UIA text search (if enabled; adaptively skips proven zero-UIA main HWNDs)
         if include_uia and scan_targets:
-            elements, uia_ms = uia_scanner.scan_hwnds(
-                scan_targets,
-                capture_rect=capture_rect,
-                max_elements=160,
-                timeout_ms=(350 if is_zoomed else 500),
-                seed_from_region=is_zoomed,
-            )
-            for e in elements:
-                haystacks = [s for s in (e.name, e.value, e.help_text) if s]
-                for h in haystacks:
-                    h_norm = ocr_engine._normalize_for_match(h)
-                    hit_q: str | None = None
-                    for q in queries:
-                        q_norm = ocr_engine._normalize_for_match(q)
-                        if (match == "exact" and h_norm == q_norm) or (
-                            match != "exact" and q_norm in h_norm
-                        ):
-                            hit_q = q
-                            break
-                    if hit_q is not None:
-                        matched_queries.add(hit_q)
-                        matches.append(
-                            TextMatch(
-                                text=h,
-                                line_text=f"{e.short_type} {e.name or e.value}".strip(),
-                                rect=e.rect,
-                                norm_center=capture_rect.point_to_normalized(*e.rect.center),
-                                source="UIA",
-                                score=1.0,
+            effective_targets = self._filter_uia_targets(win, scan_targets)
+            if effective_targets:
+                elements, uia_ms = uia_scanner.scan_hwnds(
+                    effective_targets,
+                    capture_rect=capture_rect,
+                    max_elements=160,
+                    timeout_ms=(350 if is_zoomed else 500),
+                    seed_from_region=is_zoomed,
+                )
+                self._record_uia_probe(win, is_zoomed, popup_count, len(elements))
+                for e in elements:
+                    haystacks = [s for s in (e.name, e.value, e.help_text) if s]
+                    for h in haystacks:
+                        h_norm = ocr_engine._normalize_for_match(h)
+                        hit_q: str | None = None
+                        for q in queries:
+                            q_norm = ocr_engine._normalize_for_match(q)
+                            if (match == "exact" and h_norm == q_norm) or (
+                                match != "exact" and q_norm in h_norm
+                            ):
+                                hit_q = q
+                                break
+                        if hit_q is not None:
+                            matched_queries.add(hit_q)
+                            matches.append(
+                                _make_match(
+                                    text=h,
+                                    line_text=f"{e.short_type} {e.name or e.value}".strip(),
+                                    rect_px=e.rect,
+                                    source="UIA",
+                                    score=1.0,
+                                )
                             )
-                        )
-                        break
+                            break
 
         # 2. Native WinRT OCR search (word-span tight bounding boxes!)
         if include_ocr and ocr_engine.is_available():
@@ -608,58 +705,33 @@ class DesktopEngine:
                 if hits_1:
                     matched_queries.add(q)
                     for matched_txt, rect_px, full_line in hits_1:
-                        matches.append(
-                            TextMatch(
-                                text=matched_txt,
-                                line_text=full_line,
-                                rect=rect_px,
-                                norm_center=capture_rect.point_to_normalized(*rect_px.center),
-                                source="OCR",
-                                score=1.0,
-                            )
-                        )
+                        matches.append(_make_match(matched_txt, full_line, rect_px, "OCR", 1.0))
 
-            # Pass 2: ONE 3.0x scale retry on small captures if any query missed
+            # Pass 2: generic high-contrast upscaled retry (3.0x on ROIs, 2x2 tiled 2.5x on full windows)
             missed = [q for q in queries if q not in matched_queries]
-            ocr_lines_3: list[Any] = []
-            if missed and max(capture_rect.width, capture_rect.height) <= 1100:
-                ocr_lines_3, ms3 = ocr_engine.recognize_image(raw_img, capture_rect, scale=3.0)
-                ocr_ms += ms3
+            ocr_lines_2: list[Any] = []
+            if missed:
+                ocr_lines_2, ms2 = ocr_engine.recognize_tiled(
+                    raw_img, capture_rect, scale=2.5, enhance=True
+                )
+                ocr_ms += ms2
                 for q in missed:
-                    hits_3 = ocr_engine.find_query_in_lines(ocr_lines_3, q, match=match)
-                    if hits_3:
+                    hits_2 = ocr_engine.find_query_in_lines(ocr_lines_2, q, match=match)
+                    if hits_2:
                         matched_queries.add(q)
-                        for matched_txt, rect_px, full_line in hits_3:
-                            matches.append(
-                                TextMatch(
-                                    text=matched_txt,
-                                    line_text=full_line,
-                                    rect=rect_px,
-                                    norm_center=capture_rect.point_to_normalized(*rect_px.center),
-                                    source="OCR",
-                                    score=1.0,
-                                )
-                            )
+                        for matched_txt, rect_px, full_line in hits_2:
+                            matches.append(_make_match(matched_txt, full_line, rect_px, "OCR", 1.0))
 
             # Pass 3: Fuzzy sliding-window fallback (len >= 3) over union of OCR passes
             still_missed = [q for q in queries if q not in matched_queries]
             if still_missed and fuzzy:
-                all_ocr_lines = ocr_lines_1 + ocr_lines_3
+                all_ocr_lines = ocr_lines_1 + ocr_lines_2
                 for q in still_missed:
                     for matched_txt, rect_px, full_line, score in ocr_engine.fuzzy_find_in_lines(
                         all_ocr_lines, q
                     ):
                         matched_queries.add(q)
-                        matches.append(
-                            TextMatch(
-                                text=matched_txt,
-                                line_text=full_line,
-                                rect=rect_px,
-                                norm_center=capture_rect.point_to_normalized(*rect_px.center),
-                                source="OCR",
-                                score=score,
-                            )
-                        )
+                        matches.append(_make_match(matched_txt, full_line, rect_px, "OCR", score))
 
         # Deduplicate overlapping UIA/OCR hits (prefer exact/higher score, then UIA over OCR)
         matches.sort(
@@ -979,6 +1051,7 @@ class DesktopEngine:
         element_id: int | None = None,
         x: float | None = None,
         y: float | None = None,
+        space: str = "last",
         button: str = "left",
         clicks: int = 1,
         modifiers: list[str] | None = None,
@@ -987,7 +1060,7 @@ class DesktopEngine:
         note: str | None = None,
     ) -> str:
         self._preflight_target()
-        px, py, desc = self.resolve_point(element_id=element_id, x=x, y=y)
+        px, py, desc = self.resolve_point(element_id=element_id, x=x, y=y, space=space)
         humanize = self.demo.active and self.demo.humanize
         if self.demo.active:
             elem = (
@@ -1029,14 +1102,15 @@ class DesktopEngine:
         to_element_id: int | None = None,
         to_x: float | None = None,
         to_y: float | None = None,
+        space: str = "last",
         button: str = "left",
         duration_ms: int = 350,
         modifiers: list[str] | None = None,
         note: str | None = None,
     ) -> str:
         self._preflight_target()
-        x1, y1, d1 = self.resolve_point(element_id=from_element_id, x=from_x, y=from_y)
-        x2, y2, d2 = self.resolve_point(element_id=to_element_id, x=to_x, y=to_y)
+        x1, y1, d1 = self.resolve_point(element_id=from_element_id, x=from_x, y=from_y, space=space)
+        x2, y2, d2 = self.resolve_point(element_id=to_element_id, x=to_x, y=to_y, space=space)
         humanize = self.demo.active and self.demo.humanize
         if self.demo.active:
             self.demo.record_step(
@@ -1066,13 +1140,14 @@ class DesktopEngine:
         element_id: int | None = None,
         x: float | None = None,
         y: float | None = None,
+        space: str = "last",
     ) -> str:
         self._preflight_target()
         px: int | None = None
         py: int | None = None
         desc = "current cursor"
         if element_id is not None or (x is not None and y is not None):
-            px, py, desc = self.resolve_point(element_id=element_id, x=x, y=y)
+            px, py, desc = self.resolve_point(element_id=element_id, x=x, y=y, space=space)
         input_driver.scroll_at(px, py, delta_y=delta_y, delta_x=delta_x)
         return f"Scrolled(dy={delta_y}, dx={delta_x}) at {desc}"
 
@@ -1082,6 +1157,7 @@ class DesktopEngine:
         element_id: int | None = None,
         x: float | None = None,
         y: float | None = None,
+        space: str = "last",
         clear_first: bool = False,
         press_enter: bool = False,
         method: str = "auto",
@@ -1092,7 +1168,7 @@ class DesktopEngine:
         humanize = self.demo.active and self.demo.humanize
         px_opt: tuple[int, int] | None = None
         if element_id is not None or (x is not None and y is not None):
-            px, py, target_desc = self.resolve_point(element_id=element_id, x=x, y=y)
+            px, py, target_desc = self.resolve_point(element_id=element_id, x=x, y=y, space=space)
             px_opt = (px, py)
             input_driver.click_at(px, py, button="left", clicks=1, humanize=humanize)
             time.sleep(0.08)
@@ -1140,6 +1216,7 @@ class DesktopEngine:
                     element_id=act.get("element_id"),
                     x=act.get("x"),
                     y=act.get("y"),
+                    space=act.get("space", "last"),
                     button=act.get("button", "left"),
                     clicks=int(act.get("clicks", 1)),
                     modifiers=act.get("modifiers"),
@@ -1152,6 +1229,7 @@ class DesktopEngine:
                     element_id=act.get("element_id"),
                     x=act.get("x"),
                     y=act.get("y"),
+                    space=act.get("space", "last"),
                     clear_first=bool(act.get("clear_first", False)),
                     press_enter=bool(act.get("press_enter", act.get("enter", False))),
                     method=act.get("method", "auto"),
@@ -1167,6 +1245,7 @@ class DesktopEngine:
                     to_element_id=act.get("to_element_id"),
                     to_x=act.get("to_x"),
                     to_y=act.get("to_y"),
+                    space=act.get("space", "last"),
                     button=act.get("button", "left"),
                     duration_ms=int(act.get("duration_ms", 350)),
                     modifiers=act.get("modifiers"),
@@ -1179,6 +1258,7 @@ class DesktopEngine:
                     element_id=act.get("element_id"),
                     x=act.get("x"),
                     y=act.get("y"),
+                    space=act.get("space", "last"),
                 )
                 expected_cursor = win32_api.get_cursor_pos()
             elif kind == "click_text":

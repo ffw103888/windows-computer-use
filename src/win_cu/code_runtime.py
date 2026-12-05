@@ -212,6 +212,7 @@ class CuaFacade:
         element_id: int | None = None,
         x: float | None = None,
         y: float | None = None,
+        space: str = "last",
         button: str = "left",
         clicks: int = 1,
         modifiers: list[str] | None = None,
@@ -223,6 +224,31 @@ class CuaFacade:
             element_id=element_id,
             x=x,
             y=y,
+            space=space,
+            button=button,
+            clicks=clicks,
+            modifiers=modifiers,
+            hover_only=hover_only,
+            hold_ms=hold_ms,
+            note=note,
+        )
+
+    def click_px(
+        self,
+        x: float,
+        y: float,
+        button: str = "left",
+        clicks: int = 1,
+        modifiers: list[str] | None = None,
+        hover_only: bool = False,
+        hold_ms: int = 0,
+        note: str | None = None,
+    ) -> str:
+        """Click directly at physical screen pixel coordinates (immune to ROI/window/popup shifts)."""
+        return self._engine.click(
+            x=x,
+            y=y,
+            space="px",
             button=button,
             clicks=clicks,
             modifiers=modifiers,
@@ -269,6 +295,7 @@ class CuaFacade:
         element_id: int | None = None,
         x: float | None = None,
         y: float | None = None,
+        space: str = "last",
         clear_first: bool = False,
         press_enter: bool = False,
         method: str = "auto",
@@ -279,6 +306,29 @@ class CuaFacade:
             element_id=element_id,
             x=x,
             y=y,
+            space=space,
+            clear_first=clear_first,
+            press_enter=press_enter,
+            method=method,
+            note=note,
+        )
+
+    def type_px(
+        self,
+        text: str,
+        x: float,
+        y: float,
+        clear_first: bool = False,
+        press_enter: bool = False,
+        method: str = "auto",
+        note: str | None = None,
+    ) -> str:
+        """Click at physical screen pixel (x, y) and type text."""
+        return self._engine.type_text(
+            text=text,
+            x=x,
+            y=y,
+            space="px",
             clear_first=clear_first,
             press_enter=press_enter,
             method=method,
@@ -296,6 +346,7 @@ class CuaFacade:
         to_y: float | None = None,
         from_element_id: int | None = None,
         to_element_id: int | None = None,
+        space: str = "last",
         button: str = "left",
         duration_ms: int = 400,
         modifiers: list[str] | None = None,
@@ -308,6 +359,31 @@ class CuaFacade:
             to_element_id=to_element_id,
             to_x=to_x,
             to_y=to_y,
+            space=space,
+            button=button,
+            duration_ms=duration_ms,
+            modifiers=modifiers,
+            note=note,
+        )
+
+    def drag_px(
+        self,
+        from_x: float,
+        from_y: float,
+        to_x: float,
+        to_y: float,
+        button: str = "left",
+        duration_ms: int = 400,
+        modifiers: list[str] | None = None,
+        note: str | None = None,
+    ) -> str:
+        """Drag directly between physical screen pixel coordinates."""
+        return self._engine.drag(
+            from_x=from_x,
+            from_y=from_y,
+            to_x=to_x,
+            to_y=to_y,
+            space="px",
             button=button,
             duration_ms=duration_ms,
             modifiers=modifiers,
@@ -321,9 +397,22 @@ class CuaFacade:
         element_id: int | None = None,
         x: float | None = None,
         y: float | None = None,
+        space: str = "last",
     ) -> str:
         return self._engine.scroll(
-            delta_y=delta_y, delta_x=delta_x, element_id=element_id, x=x, y=y
+            delta_y=delta_y, delta_x=delta_x, element_id=element_id, x=x, y=y, space=space
+        )
+
+    def scroll_px(
+        self,
+        delta_y: int = 0,
+        x: float | None = None,
+        y: float | None = None,
+        delta_x: int = 0,
+    ) -> str:
+        """Scroll at physical screen pixel (x, y) or current cursor."""
+        return self._engine.scroll(
+            delta_y=delta_y, delta_x=delta_x, x=x, y=y, space="px"
         )
 
     def toggle_mouse(self, button: str, direction: str) -> str:
@@ -435,6 +524,7 @@ class PersistentCodeRuntime:
 
     def reset(self) -> str:
         released = input_driver.release_all_held_inputs()
+        self._engine.reset_adaptive_cache()
         demo_msg = ""
         if self._engine.demo.active:
             info = self._engine.demo.stop(build_docx=False)
@@ -516,37 +606,44 @@ class PersistentCodeRuntime:
             )
 
 
-API_REFERENCE_DOC = """# windows-computer-use v3 `cua` Python API Reference (`desktop_run_code`)
+API_REFERENCE_DOC = """# windows-computer-use v0.4 `cua` Python API Reference (`desktop_run_code`)
 
 Persistent Python session: variables and `cua` stay alive across calls.
 Use `inspect(*values)` to show ONLY selected text, `Observation`, `TextMatch` lists, or `PIL.Image` to the LLM (keeps context tiny!).
+
+## Coordinate Spaces (`space` parameter — v0.4)
+- `space="last"` (default): 0..1000 relative to the latest `observe()` capture rect (non-interactive tooltips no longer shift `capture_rect`).
+- `space="window"`: 0..1000 relative to the active target window's clean base rect (NEVER polluted by prior `region=` ROI zooms or tooltips).
+- `space="desktop"`: 0..1000 relative to the primary monitor rect.
+- `space="px"`: raw physical screen pixels (or use `click_px` / `drag_px` / `type_px` / `scroll_px` directly!).
+- Every `TextMatch` returned by `find_text` carries `.screen_center` (`(px, py)`), `.window_norm_center` (`(wx, wy)`), and `.norm_center`.
 
 ## Core Methods on `cua`
 - `cua.windows(process=None, title=None) -> list[WindowInfo]`
 - `cua.focus(process=None, title=None, hwnd=None, action="focus"|"maximize"|"restore") -> WindowInfo | None`
 - `cua.observe(region=None, scope="window", include_uia=True, include_ocr="auto", draw_grid=False, save_clean_to=None) -> Observation`
-- `cua.find_text(query, region=None, process=None, fuzzy=True) -> list[TextMatch]`  (supports '|' OR queries)
-- `cua.click(element_id=None, x=None, y=None, button="left", clicks=1, modifiers=None, hover_only=False, hold_ms=0, note=None)`
+  (Adaptive zero-UIA probing automatically skips main HWNDs proven to expose 0 UIA elements after 2 probes while still scanning popups/dialogs.)
+- `cua.find_text(query, region=None, process=None, fuzzy=True) -> list[TextMatch]`  (supports '|' OR queries + automatic high-contrast upscaled/tiled OCR retry on miss)
+- `cua.click(element_id=None, x=None, y=None, space="last"|"window"|"desktop"|"px", button="left", clicks=1, modifiers=None, hover_only=False, hold_ms=0, note=None)`
+- `cua.click_px(x, y, button="left", clicks=1, modifiers=None, hover_only=False, hold_ms=0, note=None)`
 - `cua.click_text(query, occurrence=1, region=None, process=None, button="left", clicks=1, offset_x=0, offset_y=0, hold_ms=0, fuzzy=True, note=None)`
-- `cua.type(text, element_id=None, x=None, y=None, clear_first=False, press_enter=False, method="auto", note=None)`
+- `cua.type(text, element_id=None, x=None, y=None, space="last", clear_first=False, press_enter=False, method="auto", note=None)` / `cua.type_px(text, x, y, ...)`
 - `cua.hotkey(keys, note=None)`  (auto-switches IME to English; e.g. 'ctrl+s', 'f2', 'enter')
-- `cua.drag(from_x, from_y, to_x, to_y, button="left", duration_ms=400, modifiers=None, note=None)`
-- `cua.scroll(delta_y=0, delta_x=0, x=None, y=None)`
+- `cua.drag(from_x, from_y, to_x, to_y, space="last", button="left", duration_ms=400, modifiers=None, note=None)` / `cua.drag_px(from_x, from_y, to_x, to_y, ...)`
+- `cua.scroll(delta_y=0, delta_x=0, x=None, y=None, space="last")` / `cua.scroll_px(delta_y=0, x=None, y=None, delta_x=0)`
 - `cua.toggle_mouse(button, "down"|"up")` / `cua.toggle_key(key, "down"|"up")` / `cua.release_held()`
 - `cua.wait_text(query, region=None, process=None, wait_until="appear"|"disappear", timeout_s=30.0, fuzzy=False)`
 - `cua.wait_stable(timeout_s=10.0)` / `cua.sleep(seconds)` / `cua.clipboard("get"|"set", text=None)`
 
-## Demo / Narrated Multi-App Tutorial Recording (`cua.demo` — v3.1)
+## Opt-In Demo / Tutorial Recording (`cua.demo` — OFF by default)
 - `cua.demo.configure_tts(voice="clone"|"白桦"|"design", model="auto", voice_ref_path=..., style_prompt=...)`
-- `cua.demo.prepare_narrations(texts)`  (parallel pre-synthesis via Xiaomi MiMo v2.5 TTS into cache before recording starts!)
-- `cua.demo.start(output_dir, title="...", capture_scope="window"|"screen", humanize=True, step_pause_ms=700, burn_caption=False, record_video=False, fps=30, tts_voice="clone")`
-  Use `capture_scope="screen"` for multi-app tutorials (GeoScene Pro <-> Explainer Doc <-> VS Code <-> Browser).
-- `cua.demo.narrate(text, wait=True|False, subtitle=None, hold_extra_s=0.25)`  (set `wait=False` to speak WHILE typing code/dragging, then call `cua.demo.wait_narration()`)
-- `cua.demo.wait_narration(extra_s=0.15)`
-- `cua.demo.step(description, action="verify", region=None)`  (capture a result/verification frame)
-- `cua.demo.stop(build_docx=True, mux_audio=True, burn_subtitles=True) -> dict`  (auto-exports `demo_recording.mp4`, `demo_narrated.mp4`, `narration_subtitles.srt`, `manual.md`, `manual.docx`)
+- `cua.demo.prepare_narrations(texts)`  (parallel pre-synthesis into local cache)
+- `cua.demo.start(output_dir, title="...", capture_scope="window"|"screen", humanize=True, step_pause_ms=700, burn_caption=False, record_video=False, fps=30, tts_voice=None)`
+- `cua.demo.narrate(text, wait=True|False, subtitle=None, hold_extra_s=0.25)` / `cua.demo.wait_narration(extra_s=0.15)`
+- `cua.demo.step(description, action="verify", region=None)`
+- `cua.demo.stop(build_docx=True, mux_audio=True, burn_subtitles=True) -> dict`
 
-## Background Non-Activating Polling (while presenting slides/docs)
-- `cua.bg_find_text(query, process=..., title=..., region=...) -> list[TextMatch]`  (checks background window UIA without stealing focus)
+## Background Non-Activating Helpers
+- `cua.bg_find_text(query, process=..., title=..., region=...) -> list[TextMatch]`
 - `cua.is_url_ready(url, timeout_s=4.0, expect_text=None, verify_ssl=False) -> bool`
 """

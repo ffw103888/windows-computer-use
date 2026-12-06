@@ -15,27 +15,30 @@
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
 [![Tests](https://img.shields.io/badge/Unit%20Tests-23%20Passed-22C55E)](tests/test_core.py)
-[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](pyproject.toml)
+[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](https://github.com/gongzhang9396-ui/windows-computer-use/releases/tag/v0.5.0)
+[![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
 ---
 
-## Praxis-Showcase (GeoScene Pro 6.1 + VS Code + Chrome, 100 % GUI ohne Skript-Abkürzungen)
+## 15-Sekunden-Live-Showcase (UIA-Alltags-Apps + Zero-UIA Unreal Engine 5.5)
 
-Alle Screenshots unten stammen aus einem **100 % reinen GUI-Durchlauf über drei native Windows-Anwendungen** (ohne versteckte Backend-Skripte: der Agent zeichnet Leitungen und Ventile direkt auf Satellitenbildern, führt 9 Geoprocessing-Tools in der GUI aus, veröffentlicht den Dienst öffentlich, wechselt zu VS Code für Live-Coding mit ArcGIS JS 4.30 und verifiziert die Live-Hervorhebung von `9 Elementen / 4 Leitungen` in Chrome):
+100 % autonome Live-Ausführung mit Echtzeit-`cua`-HUD — **natives 46-Box-UIA-Set-of-Marks → 1-Turn-REPL über mehrere Apps → 1,4-ms-OS-Modalwächter → Zero-UIA Unreal Engine 5.5 Live-3D-Transform, Blueprint-Compile, reines Pillow-Icon-Play & relative Win32-Maus im PIE-Modus**:
 
-| 1. Leitungen zeichnen & Ventile fangen (GeoScene Pro) | 2. Reine GUI-Topologieprüfung & Trace-Network-Aufbau |
+![15s Voll-Showcase](https://github.com/gongzhang9396-ui/windows-computer-use/releases/download/v0.5.0/03_ultimate_fusion.webp)
+
+| 1. Natives 46-Box-UIA Set-of-Marks & Modalwächter | 2. Zero-UIA Unreal Engine 5.5 Live-3D-Szene |
 | :---: | :---: |
-| ![GeoScene Pro Road Tracing](docs/assets/01_pro_road_tracing.jpg) | ![GeoScene Pro Pure GUI Geoprocessing](docs/assets/02_pro_pure_gui_gp.jpg) |
-| **3. Live-Coding von ArcGIS JS 4.30 in VS Code** | **4. Live-Browser-Trace-Hervorhebung (155 ms)** |
-| ![VS Code Live Coding](docs/assets/03_vscode_live_coding.jpg) | ![Chrome Live Trace Highlight](docs/assets/04_web_trace_result.jpg) |
+| ![46-Box UIA Set-of-Marks](docs/assets/00_uia_som_46boxes.jpg) | ![UE 5.5 3D-Szene](docs/assets/01_ue5_cf_transport_ship.jpg) |
+| **3. Reines GUI-Blueprint-Wiring & Kompilierung** | **4. Pillow-Icon-Play + Win32 Relative Mouse PIE** |
+| ![UE 5.5 Blueprint-Wiring](docs/assets/02_ue5_blueprint_wired.jpg) | ![UE 5.5 PIE-Gameplay](docs/assets/03_ue5_pie_battle.jpg) |
 
-> Bereinigtes Frontend-Beispiel, interaktive HTML-Folien und reines GUI-Beispielskript 👉 [`examples/geoscene-trace-demo/`](examples/geoscene-trace-demo/)
+> Fokussierte Demos (vertonter CN/EN-MP4 + WebP) unter [Release v0.5.0](https://github.com/gongzhang9396-ui/windows-computer-use/releases/tag/v0.5.0) · Ausführbare Beispiele 👉 [`examples/ue5-and-everyday-apps/`](examples/ue5-and-everyday-apps/)
 
 ---
 
 ## Warum diese Engine? Zentrale Vorteile
 
-Viele Computer-Use-Ansätze senden bei jedem Klick einen Vollbild-Screenshot an das LLM und schätzen rohe Pixelkoordinaten. Bei komplexen Windows-Desktop-Anwendungen (**GeoScene Pro / ArcGIS Pro, CAD, Office, Videoschnitt**) sprengt das nach 10 Schritten das Kontextfenster, verrutscht bei 125 %/150 % DPI-Skalierung, verstümmelt Unicode-Eingaben und arbeitet träge.
+Viele Computer-Use-Ansätze senden bei jedem Klick einen Vollbild-Screenshot an das LLM und schätzen rohe Pixelkoordinaten. Bei komplexen Windows-Desktop-Anwendungen (**Unreal Engine 5, Blender, CAD, Office, Videoschnitt**) sprengt das nach 10 Schritten das Kontextfenster, verrutscht bei 125 %/150 % DPI-Skalierung, verstümmelt Unicode-Eingaben und arbeitet träge.
 
 **`windows-computer-use` löst diese Probleme direkt auf Windows-Systemebene:**
 
@@ -57,19 +60,16 @@ Viele Computer-Use-Ansätze senden bei jedem Klick einen Vollbild-Screenshot an 
 
 ## Gemessene Ausführungsgeschwindigkeit (Praxis-Benchmark)
 
-Gemessen an einem vollständigen 3-Akt-Workflow über **GeoScene Pro 6.1** (komplexe WPF-Oberfläche) + **Chrome** + **VS Code** (4 Leitungen & 5 Ventile zeichnen, 5 Topologie-GP-Tools, 4 Trace-Network- & Branch-Versioning-GP-Tools, öffentliche Web-Layer-Veröffentlichung, 30+ Zeilen Live-Coding in VS Code und Browser-Verifikation):
+Live gemessen unter Windows 10/11 (`1920×1040`) über native UIA-Anwendungen (Rechner, Editor, VS Code, Chrome) sowie Zero-UIA-GPU-Engines (**Unreal Engine 5.5**, **Blender**):
 
 | Phase / Aktion | Reine GUI-Zeit | Hinweis |
 |---|---:|---|
-| Schnelles `observe()` (`include_uia=False, include_ocr="never"`) | **~20,6 ms** (RAM) / **~30,1 ms** (`.jpg`) | Persistentes `mss` + Lazy-Encode (`1920×1040`); `handle_modal()` **~1,4 ms** (0 OCR) |
+| Schnelles `observe()` (`include_uia=False, include_ocr="never"`) | **~20,6 ms** (RAM) / **~30,1 ms** (`.jpg`) | Persistentes Thread-lokales `mss` + Lazy-Encode (`1920×1040`) |
+| Zero-OCR-Modalwächter `handle_modal()` (Leerlauf / Schließen) | **~1,4 ms** (kein Dialog) / **~285 ms** (Klick) | Reine Win32-Prüfung (`0 OCR` / `0 Screenshot` ohne Modal) |
 | Reines Pillow Icon-Matching (`400×100` ROI, `28×28` Icon) | **~28,0 ms** | Null OpenCV-/NumPy-Abhängigkeit; `compute_frame_mad` **~0,32 ms** |
 | Einzelne UIA-Suche / WinRT-OCR-Lokalisierung | **~50 – 350 ms** | Lokaler ROI-Zuschnitt, keine Vollbild-Tokens |
-| Akt 1: 4 Leitungen zeichnen & 5 Ventile fangen | **80,5 s** | Inkl. Fang-Pausen & humanisiertem Cursor |
-| Akt 2: 9 Geoprocessing-Tools + öffentlicher Publish | **~4 – 6 Min.** | ~3× schneller durch einstufiges `clear_first=True` |
-| Akt 3: VS Code Live-Coding + Chrome-Neuladen & Test | **63,0 s** | Nahtloser Fensterwechsel |
-| **Gesamte reine Desktop-Bedienung (3 Akte)** | **9 Min. 12 s** (mit Demo-Pausen)<br>**~6 – 7 Min.** (Standard-Tempo) | **Auf Augenhöhe mit erfahrenen GIS-Ingenieuren per Hand**, 100 % reproduzierbar |
-
-> **Zero-UIA-GPU-Stresstest (Unreal Engine 5.5)**: Ebenfalls End-to-End auf der dunklen GPU-Slate-Oberfläche von UE 5.5 (`UIA = 0`) verifiziert — Bau einer spielbaren 3D-FPS-Arena rein per GUI (4 kompilierte Blueprints mit gezogenem Pin-Wiring, 14 Physik-Actors, PIE-Playtest), inklusive **Batch-Konfiguration von 14 Actors (~100 Zahlenfelder) in 69 Sekunden** per persistentem `desktop_run_code`.
+| Alltags-Workflow über 2 Apps (Rechner + Editor + Speichern-Dialog) | **~11 s** (1 REPL-Aufruf) | 46 UIA-Boxen, strenger Fokuswechsel, verlustfreies Unicode |
+| Zero-UIA UE 5.5 Batch-Bau (14 Actors, ~100 Zahlenfelder) | **69 s** (1 REPL-Phase) | Dunkle Slate-GPU-UI (`UIA = 0`), Blueprint-Compile & PIE-Test |
 
 ---
 
@@ -150,10 +150,10 @@ windows-computer-use/
 ├── src/win_cu/               # Kern-Engine (Win32 DPI / UIA / WinRT OCR / persistente REPL / optionaler Recorder)
 ├── plugin/                   # Antigravity-/MCP-Plugin-Manifest, Regeln und Skill-Definition
 ├── tests/                    # 23 zentrale Unit-Tests
-├── benchmarks/               # GeoScene-Pro-3D-Benchmark-Screenshots & Vorschauen
-├── docs/assets/              # Bereinigte Showcase-Screenshots
+├── benchmarks/               # UIA Set-of-Marks Referenzbild für OCR-Tests
+├── docs/assets/              # Echte Showcase-Screenshots (UIA SoM + Unreal Engine 5.5 + Blender)
 ├── examples/
-│   └── geoscene-trace-demo/  # Bereinigtes 3-App-Praxisbeispiel (Trace Network, 100 % GUI)
+│   └── ue5-and-everyday-apps/# Ausführbare Pure-GUI-Beispiele (Alltags-Apps & Zero-UIA UE 5.5)
 └── pyproject.toml
 ```
 
@@ -162,8 +162,8 @@ windows-computer-use/
 ## Sicherheit & Einsatzgrenzen
 
 - **Keine Rechteausweitung**: Fenster mit Administratorrechten (UAC / UIPI) melden sauber `ADMIN_UIPI_BLOCKED`; Windows-Sicherheitsgrenzen werden niemals umgangen.
-- **Null Geheimnisse im Repository**: keine API-Keys, `.sde`-Verbindungen, privaten Sprachaufnahmen oder internen Hostnamen.
-- **Stärken & Grenzen**: hervorragend geeignet für Enterprise-Formulare, Menüs, Tool-Ketten, App-übergreifende Workflows und Fang-gestütztes Zeichnen (Snapping); nicht für freie pixelgenaue Bildretusche gedacht.
+- **Null Geheimnisse im Repository**: keine API-Keys, privaten Zugangsdaten, Sprachaufnahmen oder internen Hostnamen.
+- **Stärken & Grenzen**: hervorragend geeignet für Desktop-Formulare, Menüs, Tool-Ketten, App-übergreifende Workflows, 3D-Editoren und Fang-gestützte Interaktionen; nicht für freie pixelgenaue Bildretusche gedacht.
 
 ---
 

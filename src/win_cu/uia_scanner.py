@@ -238,7 +238,7 @@ def scan_hwnds(
 ) -> tuple[list[UIElement], int]:
     """Scan a Z-ordered list of (hwnd, is_popup) windows and return pruned UIElements + scan_ms.
 
-    Uses BFS with IUIAutomationCacheRequest so complex WPF apps (like GeoScene Pro) stay fast.
+    Uses BFS with IUIAutomationCacheRequest so complex WPF/Win32 apps stay fast.
     When `seed_from_region=True`, uses ElementFromPoint probing inside `capture_rect` to jump
     directly into deep WPF docked panes, and falls back to normal per-hwnd BFS if seeding yields
     no roots or collects no candidates.

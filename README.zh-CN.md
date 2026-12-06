@@ -15,27 +15,30 @@
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
 [![Tests](https://img.shields.io/badge/Unit%20Tests-23%20Passed-22C55E)](tests/test_core.py)
-[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](pyproject.toml)
+[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](https://github.com/gongzhang9396-ui/windows-computer-use/releases/tag/v0.5.0)
+[![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
 ---
 
-## 实测效果一览（GeoScene Pro 6.1 + VS Code + Chrome 跨 3 软件零绕行实战）
+## 15 秒全能力实机演示（日常 UIA 软件 + 零 UIA 虚幻引擎 UE 5.5）
 
-下面这组截图均来自 **100% 纯 GUI 桌面操作实录**（全程不写后台捷径脚本，由 Agent 直接在界面中沿卫星图绘制管线与阀门 → 在地理处理面板逐个跑拓扑质检、建追踪网络、启分支版本并勾选公开发布 → 切到 VS Code 现场写前端代码 → 切回浏览器实测高亮 9 要素 / 4 管段）：
+下方为 **100% 实机自主运行录制 + 实时 `cua` 指令 HUD** —— **46 框原生 UIA 控件编号 → 1 轮 REPL 跨软件运算写中文 → 1.4 ms 系统弹窗秒拦截 → 零控件 UE 5.5 实时改 3D 场景、编译蓝图、纯 Pillow 图标进游戏与相对鼠标开火**：
 
-| 1. GeoScene Pro 沿路绘制管线与吸附阀门 | 2. 纯 GUI 地理处理拓扑质检与追踪网络建网 |
+![15 秒全能力实机演示](https://github.com/gongzhang9396-ui/windows-computer-use/releases/download/v0.5.0/03_ultimate_fusion.webp)
+
+| 1. 46 框原生 UIA 编号跨应用 & 弹窗拦截 | 2. 零 UIA 虚幻引擎 UE 5.5 实时 3D 场景编辑 |
 | :---: | :---: |
-| ![GeoScene Pro Road Tracing](docs/assets/01_pro_road_tracing.jpg) | ![GeoScene Pro Pure GUI Geoprocessing](docs/assets/02_pro_pure_gui_gp.jpg) |
-| **3. 切到 VS Code 现场编写 ArcGIS JS 4.30 代码** | **4. 切回浏览器刷新并一键高亮追踪（155ms）** |
-| ![VS Code Live Coding](docs/assets/03_vscode_live_coding.jpg) | ![Chrome Live Trace Highlight](docs/assets/04_web_trace_result.jpg) |
+| ![原生 46 框 UIA Set-of-Marks](docs/assets/00_uia_som_46boxes.jpg) | ![UE 5.5 运输船 3D 场景](docs/assets/01_ue5_cf_transport_ship.jpg) |
+| **3. 纯 GUI 蓝图节点拖拽连线与编译** | **4. 纯 Pillow 图标进游戏 + 相对鼠标 PIE 实战** |
+| ![UE 5.5 蓝图节点连线](docs/assets/02_ue5_blueprint_wired.jpg) | ![UE 5.5 PIE 实战](docs/assets/03_ue5_pie_battle.jpg) |
 
-> 精简示例前端、交互式原理页与纯 GUI 编排代码见 👉 [`examples/geoscene-trace-demo/`](examples/geoscene-trace-demo/)
+> 更多分场景动图与中英文配音视频见 [Release v0.5.0](https://github.com/gongzhang9396-ui/windows-computer-use/releases/tag/v0.5.0) · 可运行示例代码见 👉 [`examples/ue5-and-everyday-apps/`](examples/ue5-and-everyday-apps/)
 
 ---
 
 ## 为什么做这一套？核心优势对比
 
-市面上很多 Computer Use 方案靠「每点一下就发一张整屏高清图给大模型猜像素坐标」，面对 **GeoScene Pro / CAD / Office / 剪映** 这类重型 Windows 桌面软件，往往 10 步就爆上下文、高分屏点偏、中文输不进去、慢到没法用。
+市面上很多 Computer Use 方案靠「每点一下就发一张整屏高清图给大模型猜像素坐标」，面对 **Unreal Engine 5 / Blender / CAD / Office / 剪映** 这类重型 Windows 桌面软件，往往 10 步就爆上下文、高分屏点偏、中文输不进去、慢到没法用。
 
 **`windows-computer-use` 针对 Windows 原生软件做了深度工程优化：**
 
@@ -57,19 +60,16 @@
 
 ## 操作快慢实测（真实基准数据）
 
-以重型 GIS 桌面端 **GeoScene Pro 6.1**（WPF 复杂界面）跨 **Chrome + VS Code** 的端到端 3 幕全栈流程为例（含 4 段管线 + 5 处阀门绘制、5 个拓扑质检 GP 工具、4 个追踪网络与分支版本 GP 工具、Web 图层公开发布、VS Code 写 30+ 行前端代码及浏览器实测）：
+在 Windows 10/11（`1920×1040`）上覆盖日常原生 UIA 软件（计算器、记事本、VS Code、Chrome）与零 UIA 自绘 GPU 引擎（**Unreal Engine 5.5**、**Blender**）的实测基准：
 
 | 场景 / 阶段 | 纯 GUI 实测时长 | 说明 |
 |---|---:|---|
-| 极速抓屏 `observe(include_uia=False, include_ocr="never")` | **~20.6 ms**（内存）/ **~30.1 ms**（`.jpg`） | 线程复用 `mss` + 惰性编码（`1920×1040`）；无弹窗 `handle_modal()` 仅 **~1.4 ms** |
+| 极速抓屏 `observe(include_uia=False, include_ocr="never")` | **~20.6 ms**（内存）/ **~30.1 ms**（`.jpg`） | 线程复用 `mss` + 惰性编码（`1920×1040`） |
+| 零 OCR 弹窗防护 `handle_modal()`（空闲 / 拦截） | **~1.4 ms**（无弹窗）/ **~285 ms**（关闭） | 纯 Win32 模态探测（无弹窗时 0 OCR / 0 截图） |
 | 纯 Pillow 图标模板匹配（`400×100` ROI，`28×28` 图标） | **~28.0 ms** | 零 OpenCV / NumPy 依赖；局部帧差 `compute_frame_mad` 仅 **~0.32 ms** |
 | 单次 UIA 语义检索 / WinRT 中文 OCR 定位 | **~50 – 350 ms** | 局部 ROI 裁剪，零整屏大图 Token |
-| Act 1：GeoScene Pro 沿卫星路网绘制 4 管线 + 5 阀门 | **80.5 秒** | 含自动捕捉停顿与拟人化移动 |
-| Act 2：9 个地理处理工具 + 共享发布（纯 GUI 点击） | **约 4 – 6 分钟** | 采用 `clear_first=True` 一步填参后提速约 3 倍 |
-| Act 3：VS Code 现场写代码保存 + Chrome 刷新验证 | **63.0 秒** | 跨应用无缝焦点切换 |
-| **全流程 3 幕纯桌面操作总计** | **9 分 12 秒**（带讲解停顿）<br>**约 6 – 7 分钟**（常规自动节奏） | **与熟练 GIS 工程师手工操作速度基本持平**，且可复现、零手滑 |
-
-> **零 UIA 自绘界面压测（Unreal Engine 5.5）**：已进一步在 UE 5.5 深色 Slate GPU 界面（全程 `UIA = 0`）完成纯 GUI 压测——从空白工程搭建可玩 3D FPS 靶场（4 个纯 GUI 拖拽连线编译通过的蓝图、14 个带物理的场景物件及 PIE 实机试玩），其中借助持久化 `desktop_run_code` **仅用 69 秒一次性批量配置完 14 个 Actor 近 100 个属性框**。
+| 日常跨应用协同（计算器运算 + 记事本中文输入 + 保存弹窗拦截） | **约 11 秒**（1 轮 REPL） | 46 框 UIA Set-of-Marks + `strict=True` 强切窗 + 零乱码 Unicode |
+| 零 UIA 压测：UE 5.5 批量配置 14 个 3D Actor（近 100 个数值框） | **69 秒**（1 轮持久代码） | 深色 Slate GPU 界面（`UIA = 0`），含蓝图连线编译与 PIE 实机试玩 |
 
 ---
 
@@ -150,10 +150,10 @@ windows-computer-use/
 ├── src/win_cu/               # 核心引擎（Win32 DPI / UIA / WinRT OCR / 持久代码执行 / 可选 Demo 录制）
 ├── plugin/                   # Antigravity / MCP 插件清单、规则与 Skill 定义
 ├── tests/                    # 23 项核心单元测试
-├── benchmarks/               # GeoScene Pro 3D 白模基准测试截图与标注预览
-├── docs/assets/              # README 展示截图（已脱敏）
+├── benchmarks/               # 原生 UIA Set-of-Marks OCR 基准测试图
+├── docs/assets/              # README 实机展示截图（UIA SoM + UE 5.5 + Blender）
 ├── examples/
-│   └── geoscene-trace-demo/  # 管线追踪网络跨 3 软件纯 GUI 实战示例（精简脱敏版）
+│   └── ue5-and-everyday-apps/# 日常软件弹窗防护 & 零 UIA 虚幻引擎 UE 5.5 纯 GUI 示例
 └── pyproject.toml
 ```
 
@@ -162,8 +162,8 @@ windows-computer-use/
 ## 安全与边界说明
 
 - **严禁绕过权限**：遇到提权窗口（UAC / UIPI）时自动上报 `ADMIN_UIPI_BLOCKED`，绝不绕过系统安全边界。
-- **零密钥入库**：仓库不包含任何 API Key、数据库 `.sde` 连接文件、个人录音或内部服务域名。
-- **适用边界**：极擅长企业级桌面软件的表单、菜单、工具流、跨软件协同与配合捕捉（Snapping）的绘图操作；不适用于纯像素级自由手绘精修。
+- **零密钥入库**：仓库不包含任何 API Key、私密凭据、个人录音或内部服务域名。
+- **适用边界**：极擅长桌面软件表单、菜单、工具流、跨软件协同、3D 引擎与配合捕捉（Snapping）的交互操作；不适用于纯像素级自由手绘精修。
 
 ---
 

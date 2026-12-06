@@ -92,7 +92,7 @@ def desktop_windows(
         action: 'list' | 'focus' | 'maximize' | 'restore' | 'minimize' | 'close' | 'move_resize' | 'set_allowlist'.
         hwnd: Optional explicit window handle.
         title_contains: Case-insensitive substring filter for window title.
-        process_name: Case-insensitive substring filter for executable name (e.g. 'GeoScenePro.exe').
+        process_name: Case-insensitive substring filter for executable name (e.g. 'UnrealEditor.exe' or 'notepad.exe').
         x, y, width, height: Target geometry for action='move_resize'.
         allowed_processes: Optional process allowlist for action='set_allowlist' (empty list clears restriction).
     """
@@ -544,7 +544,7 @@ def desktop_wait(
     observe_after: bool = True,
     draw_grid: bool = False,
 ) -> list[TextContent | ImageContent]:
-    """Wait for loading/processing (e.g. GeoScene Pro project open or GP tool execution).
+    """Wait for loading/processing (e.g. heavy desktop project open, build, or dialog settle).
 
     Args:
         mode: 'fixed' (sleep timeout_s), 'change' (return once screen changes), or 'stable' (wait until screen stops changing for stable_ms).

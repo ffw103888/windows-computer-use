@@ -634,7 +634,7 @@ class CuaFacade:
         expect_text: str | None = None,
         verify_ssl: bool = False,
     ) -> bool:
-        """Non-activating HTTP check (e.g. poll whether a published GIS REST service is online)."""
+        """Non-activating HTTP check (e.g. poll whether a local dev server or REST service is online)."""
         import ssl
         import urllib.request
 

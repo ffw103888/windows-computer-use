@@ -5,8 +5,8 @@ description: >-
   windows-computer-use MCP tools (Win32 DPI-aware capture, fast UI Automation
   Set-of-Marks grounding, ROI zoom, Unicode/Chinese input, batched actions, and
   frame-diff waiting). Use whenever the user asks to inspect, click, type in,
-  or automate native Windows desktop software (such as GeoScene Pro, Office,
-  WeChat, Jianying, CAD, or Explorer).
+  or automate native Windows desktop software (such as Unreal Engine 5, Blender,
+  Office, WeChat, Jianying, CAD, or Explorer).
 ---
 
 # Windows Computer Use Playbook
@@ -27,7 +27,7 @@ description: >-
 
 0.5. **Human-Like Demo, Multi-App Screen Recording & MiMo Voice-Clone Narration (`desktop_demo` / `cua.demo` — v3.1)**:
    - For writing operation manuals or recording narrated tutorial videos, call `cua.demo.start(output_dir=..., title=..., capture_scope="window"|"screen", humanize=True, record_video=True, tts_voice="clone")`.
-   - Use `capture_scope="screen"` for multi-app tutorials (e.g., GeoScene Pro ↔ Explainer Slides ↔ VS Code ↔ Browser) so one continuous MP4 captures the entire work area without taskbars.
+   - Use `capture_scope="screen"` for multi-app tutorials (e.g., Unreal Engine 5 ↔ Blender ↔ VS Code ↔ Browser) so one continuous MP4 captures the entire work area without taskbars.
    - Pre-synthesize voiceovers before recording via `cua.demo.prepare_narrations([...])` (uses Xiaomi MiMo v2.5 TTS / Voice Clone with deterministic local cache), then call `cua.demo.narrate("...", wait=True|False)` during recording (`wait=False` lets you speak WHILE typing code or clicking, followed by `cua.demo.wait_narration()`).
    - Call `cua.demo.step(description="...")` for verification frames and `cua.demo.stop(build_docx=True, mux_audio=True, burn_subtitles=True)` to auto-export `steps.json`, `subtitles.srt`, `narration_subtitles.srt`, `manual.md`, `manual.docx`, `demo_recording.mp4`, and `demo_narrated.mp4` (voiceover + burned Chinese ASS subtitles).
    - While presenting an explainer document during a long background operation, use `cua.bg_find_text(...)` or `cua.is_url_ready(url)` to poll completion without stealing foreground focus.
@@ -38,7 +38,7 @@ description: >-
    - To interact with Windows Desktop icons (e.g. launching an app from the Desktop), send `desktop_hotkey("win+d")` then call `desktop_observe(scope="screen")`.
 
 2. **Fast Zero-Image Semantic Actions (v2 WinRT OCR + UIA)**:
-   - **`desktop_click_text(query, region=...)`**: For buttons, tabs, checkboxes, or pane items (especially inside deep WPF/GPU panes like GeoScene Pro's `地理处理`, `共享`, `目录`, `符号系统`), click directly by text in **1 single round-trip** with zero screenshot reading! Supports `|` OR queries (e.g. `"运行|确定"`), `occurrence` (`1`, `2`, `-1`), and pixel offsets (`offset_x=-20` to click a checkbox left of its label).
+   - **`desktop_click_text(query, region=...)`**: For buttons, tabs, checkboxes, or pane items (especially inside deep WPF/GPU panes like Blueprint toolbars, CAD ribbons, or IDE panels), click directly by text in **1 single round-trip** with zero screenshot reading! Supports `|` OR queries (e.g. `"运行|确定"`), `occurrence` (`1`, `2`, `-1`), and pixel offsets (`offset_x=-20` to click a checkbox left of its label).
    - **`desktop_find_text(query, region=...)`**: Inspect exact text + normalized `(x, y)` coordinates across UIA + native WinRT OCR without emitting an image.
    - **`desktop_wait_text(query, region=..., timeout_s=60)`**: Wait for completion/error banners (e.g. `"已完成|已成功发布|失败|ERROR"`) or wait for progress text to `disappear` without polling screenshots.
    - `desktop_click_text` / `desktop_find_text` auto-retry at 3x scale on small regions and fall back to fuzzy matching (results tagged `~fuzzy=`). WinRT OCR may read `_` as `一`, so prefer distinctive substrings (e.g. `3D` instead of `地图_3D`).
@@ -47,7 +47,7 @@ description: >-
 
 3. **Observe (`desktop_observe`)**:
    - Default `scope="window"` captures the target window (clipped cleanly to visible monitor bounds — zero maximized `-8px` border drift!) + any same-PID popups/dialogs, overlays numbered Set-of-Marks tags `[1]`, `[2]`, ..., and returns a compact element list.
-   - **Dense professional UIs (e.g. GeoScene Pro / CAD / Excel)**: Pass `region=[x1, y1, x2, y2]` (in `0..1000` coords) for lossless 1:1 native zoom. v2 automatically uses **region-seeded UIA (`ElementFromPoint`)** AND **auto WinRT OCR** (`include_ocr="auto"`) to return exact clickable text coordinates inside deep WPF panes — often letting you act without even calling `read_file` on the image! Pass `include_image=False` when you only need UIA + OCR text.
+   - **Dense professional UIs (e.g. Unreal Engine / CAD / Excel)**: Pass `region=[x1, y1, x2, y2]` (in `0..1000` coords) for lossless 1:1 native zoom. v2 automatically uses **region-seeded UIA (`ElementFromPoint`)** AND **auto WinRT OCR** (`include_ocr="auto"`) to return exact clickable text coordinates inside deep WPF panes — often letting you act without even calling `read_file` on the image! Pass `include_image=False` when you only need UIA + OCR text.
    - **GPU / custom canvases (e.g. 2D/3D Map View, drawing canvas)**: Pass `draw_grid=True` to overlay a `0..1000` coordinate reference grid, then use normalized `(x, y)` for `desktop_click`, `desktop_drag`, and `desktop_scroll`.
    - **Clean screenshots for reports/tutorials**: Pass `save_clean_to="<absolute_path>.png"` to save an unannotated full-resolution PNG alongside the AI's annotated view.
 

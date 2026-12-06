@@ -56,15 +56,12 @@ def resolve_mimo_base_url(api_key: str, explicit_base_url: str | None = None) ->
 
 
 def normalize_narration_for_tts(text: str) -> str:
-    """Apply subtle pronunciation hints so English GIS acronyms sound crisp in Chinese TTS."""
+    """Apply subtle pronunciation hints so English acronyms sound crisp in Chinese TTS."""
     out = text.strip()
     replacements = [
-        ("ArcGIS JS API", "ArcGIS JavaScript API"),
-        ("GeoScene JS API", "GeoScene JavaScript API"),
-        ("TraceNetworkServer", "追踪网络服务 Trace Network Server"),
-        ("FeatureServer", "要素服务 Feature Server"),
-        (".aprx", "工程文件"),
-        (".sde", "企业级数据库连接"),
+        ("UE5", "虚幻五"),
+        ("UE 5.5", "虚幻五点五"),
+        ("JS API", "JavaScript API"),
     ]
     for src, dst in replacements:
         out = out.replace(src, dst)

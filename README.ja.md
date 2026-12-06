@@ -15,27 +15,30 @@
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
 [![Tests](https://img.shields.io/badge/Unit%20Tests-23%20Passed-22C55E)](tests/test_core.py)
-[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](pyproject.toml)
+[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](https://github.com/gongzhang9396-ui/windows-computer-use/releases/tag/v0.5.0)
+[![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
 ---
 
-## 実測デモ（GeoScene Pro 6.1 + VS Code + Chrome 3 アプリ横断・完全 GUI 操作）
+## 15 秒実測デモ（通常 UIA アプリ ＋ ゼロ UIA Unreal Engine 5.5）
 
-以下のスクリーンショットはすべて **100% 純粋な GUI 操作の実録** です（バックグラウンドの抜け道スクリプトは一切使わず、エージェントが衛星画像上に管路とバルブを作図 → ジオプロセシングパネルで 9 つのツールを順次実行してパブリック公開 → VS Code に切り替えて ArcGIS JS 4.30 コードをライブ入力 → ブラウザで 9 要素 / 4 管路のハイライトを検証）：
+**100% 実機自律操作＋リアルタイム `cua` コマンド HUD 録画** —— **46 ボックスのネイティブ UIA Set-of-Marks → 1 ターン REPL アプリ横断処理 → 1.4 ms OS モーダル自動処理 → ゼロ UIA の Unreal Engine 5.5 でのリアルタイム 3D 編集・ブループリントコンパイル・純 Pillow アイコン起動・相対マウス PIE プレイ**：
 
-| 1. GeoScene Pro での衛星画像沿い管路作図＆スナップ | 2. 純 GUI によるトポロジ検証とトレースネットワーク構築 |
+![15 秒フルデモ](https://github.com/gongzhang9396-ui/windows-computer-use/releases/download/v0.5.0/03_ultimate_fusion.webp)
+
+| 1. 46 ボックス UIA Set-of-Marks ＆モーダル自動検知 | 2. ゼロ UIA Unreal Engine 5.5 リアルタイム 3D 編集 |
 | :---: | :---: |
-| ![GeoScene Pro Road Tracing](docs/assets/01_pro_road_tracing.jpg) | ![GeoScene Pro Pure GUI Geoprocessing](docs/assets/02_pro_pure_gui_gp.jpg) |
-| **3. VS Code へ切り替えて ArcGIS JS 4.30 をライブ実装** | **4. ブラウザで即時トレース解析＆ハイライト（155 ms）** |
-| ![VS Code Live Coding](docs/assets/03_vscode_live_coding.jpg) | ![Chrome Live Trace Highlight](docs/assets/04_web_trace_result.jpg) |
+| ![ネイティブ 46 ボックス UIA Set-of-Marks](docs/assets/00_uia_som_46boxes.jpg) | ![UE 5.5 3D シーン](docs/assets/01_ue5_cf_transport_ship.jpg) |
+| **3. 純 GUI ブループリント結線＆コンパイル** | **4. 純 Pillow アイコン再生 ＋ Win32 相対マウス PIE** |
+| ![UE 5.5 ブループリント結線](docs/assets/02_ue5_blueprint_wired.jpg) | ![UE 5.5 PIE プレイ画面](docs/assets/03_ue5_pie_battle.jpg) |
 
-> サニタイズ済みフロントエンド・解説スライド・純 GUI 実行サンプル 👉 [`examples/geoscene-trace-demo/`](examples/geoscene-trace-demo/)
+> 個別デモ動画（中英音声付き MP4 / WebP）は [Release v0.5.0](https://github.com/gongzhang9396-ui/windows-computer-use/releases/tag/v0.5.0) · 実行サンプル 👉 [`examples/ue5-and-everyday-apps/`](examples/ue5-and-everyday-apps/)
 
 ---
 
 ## なぜこのエンジンなのか？主な技術的強み
 
-従来の Computer Use 実装の多くは「1 クリックごとにフル解像度スクリーンショットを LLM に送り、ピクセル座標を推測する」方式のため、**GeoScene Pro / ArcGIS Pro、CAD、Office、動画編集ソフト** のような重量級 Windows アプリでは、10 ステップほどでコンテキスト枯渇・高 DPI 座標ズレ・マルチバイト文字入力失敗・極端な遅延が起きます。
+従来の Computer Use 実装の多くは「1 クリックごとにフル解像度スクリーンショットを LLM に送り、ピクセル座標を推測する」方式のため、**Unreal Engine 5、Blender、CAD、Office、動画編集ソフト** のような重量級 Windows アプリでは、10 ステップほどでコンテキスト枯渇・高 DPI 座標ズレ・マルチバイト文字入力失敗・極端な遅延が起きます。
 
 **`windows-computer-use` は Windows OS レイヤーから最適化しています：**
 
@@ -57,19 +60,16 @@
 
 ## 操作スピード実測ベンチマーク
 
-重量級 GIS ソフト **GeoScene Pro 6.1**（複雑な WPF UI）から **Chrome**・**VS Code** まで横断する 3 幕フルスタック検証での実測値（管路 4 本＋バルブ 5 点の作図、トポロジ検査ツール 5 種、トレースネットワーク＆ブランチバージョニングツール 4 種、Web レイヤー公開、VS Code での 30 行超ライブコーディング、ブラウザ動作検証）：
+Windows 10/11（`1920×1040`）環境において、ネイティブ UIA アプリ（電卓・メモ帳・VS Code・Chrome）およびゼロ UIA の GPU エンジン（**Unreal Engine 5.5**・**Blender**）で実測した値：
 
 | ステージ / 操作 | 純 GUI 実測時間 | 備考 |
 |---|---:|---|
-| 高速 `observe()`（`include_uia=False, include_ocr="never"`） | **約 20.6 ms**（メモリ）/ **約 30.1 ms**（`.jpg`） | 永続 `mss` ＋遅延エンコード（`1920×1040`）；`handle_modal()` **約 1.4 ms**（OCR ゼロ） |
+| 高速 `observe()`（`include_uia=False, include_ocr="never"`） | **約 20.6 ms**（メモリ）/ **約 30.1 ms**（`.jpg`） | 永続スレッドローカル `mss` ＋遅延エンコード（`1920×1040`） |
+| ゼロ OCR モーダル検出 `handle_modal()`（待機 / 自動処理） | **約 1.4 ms**（不在）/ **約 285 ms**（閉鎖） | 純 Win32 モーダルプローブ（不在時は OCR 0 回・スクショ 0 回） |
 | 純 Pillow アイコン一致（`400×100` ROI、`28×28` アイコン） | **約 28.0 ms** | OpenCV / NumPy 依存ゼロ；局所差分 `compute_frame_mad` **約 0.32 ms** |
 | 単発 UIA 探索 / WinRT OCR テキスト特定 | **約 50 – 350 ms** | 局所 ROI 切り出し、全画面画像トークン不要 |
-| Act 1：衛星画像上の管路 4 本＋バルブ 5 点作図 | **80.5 秒** | スナップ待機・擬人化カーソル移動込み |
-| Act 2：ジオプロセシング 9 ツール実行＋パブリック公開 | **約 4 – 6 分** | `clear_first=True` による 1 ステップ入力で約 3 倍高速化 |
-| Act 3：VS Code ライブ実装＋Chrome リロード＆検証 | **63.0 秒** | ウィンドウ間のシームレスなフォーカス切替 |
-| **3 幕フルワークフロー純デスクトップ操作合計** | **9 分 12 秒**（解説待機込み）<br>**約 6 – 7 分**（通常自動ペース） | **熟練 GIS エンジニアの手動操作と同等のスピード**で完全再現可能 |
-
-> **ゼロ UIA GPU ストレステスト（Unreal Engine 5.5）**：暗色 Slate UI（`UIA = 0`）の UE 5.5 上でも完全 GUI でプレイ可能な 3D FPS 射撃場を構築（4 つのブループリント結線＆コンパイル、14 個の物理アクター、PIE 実機検証）。永続 `desktop_run_code` により **14 アクター約 100 個の数値フィールドを 69 秒で一括設定** しました。
+| 日常アプリ横断フロー（電卓計算 ＋ メモ帳入力 ＋ 保存ダイアログ処理） | **約 11 秒**（1 REPL 呼出） | 46 ボックス UIA SoM ＋ `strict=True` 切替 ＋ 無文字化け Unicode |
+| ゼロ UIA UE 5.5 一括構築（14 アクター・約 100 数値項目） | **69 秒**（1 REPL フェーズ） | 暗色 Slate GPU 界面（`UIA = 0`）、ブループリント結線・PIE 検証込み |
 
 ---
 
@@ -150,10 +150,10 @@ windows-computer-use/
 ├── src/win_cu/               # コアエンジン（Win32 DPI / UIA / WinRT OCR / 永続 REPL / 任意 Demo 録画）
 ├── plugin/                   # Antigravity / MCP プラグイン設定・ルール・Skill 定義
 ├── tests/                    # コアユニットテスト（23 件）
-├── benchmarks/               # GeoScene Pro 3D 白モデル検証用スクリーンショット
-├── docs/assets/              # サニタイズ済みデモ切抜き画像
+├── benchmarks/               # ネイティブ UIA Set-of-Marks OCR 検証画像
+├── docs/assets/              # 実機デモスクリーンショット（UIA SoM + UE 5.5 + Blender）
 ├── examples/
-│   └── geoscene-trace-demo/  # 3 アプリ横断・純 GUI トレースネットワーク実践サンプル（脱敏済み）
+│   └── ue5-and-everyday-apps/# 日常アプリ＆ゼロ UIA UE 5.5 純 GUI 実行サンプル
 └── pyproject.toml
 ```
 
@@ -162,8 +162,8 @@ windows-computer-use/
 ## セキュリティと適用範囲
 
 - **権限昇格の禁止**：管理者権限（UAC / UIPI）ウィンドウに遭遇した場合は `ADMIN_UIPI_BLOCKED` を返却し、OS の保護境界を迂回しません。
-- **シークレット完全除外**：API キー、`.sde` 接続ファイル、個人の音声データ、社内ホスト名はリポジトリに一切含まれません。
-- **得意領域と境界**：業務系デスクトップソフトのフォーム・メニュー・ツール実行・アプリ間連携・スナップ補助付き作図に極めて強い一方、ピクセル単位のフリーハンド精密レタッチ用途には適しません。
+- **シークレット完全除外**：API キー、認証情報、個人の音声データ、社内ホスト名はリポジトリに一切含まれません。
+- **得意領域と境界**：業務系デスクトップソフトのフォーム・メニュー・ツール実行・アプリ間連携・3D エディタ操作に極めて強い一方、ピクセル単位のフリーハンド精密レタッチ用途には適しません。
 
 ---
 

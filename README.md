@@ -15,27 +15,30 @@
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
 [![Tests](https://img.shields.io/badge/Unit%20Tests-23%20Passed-22C55E)](tests/test_core.py)
-[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](pyproject.toml)
+[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](https://github.com/gongzhang9396-ui/windows-computer-use/releases/tag/v0.5.0)
+[![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
 ---
 
-## Real-World Showcase (GeoScene Pro 6.1 + VS Code + Chrome, Zero Script Shortcuts)
+## 15s Live Showcase (Everyday UIA Apps + Zero-UIA Unreal Engine 5.5)
 
-All screenshots below come from a **100% pure-GUI desktop automation run** across three native Windows applications (no hidden backend shortcut scripts — the agent directly drew road pipelines & snapped valves over satellite imagery, executed 9 Geoprocessing tools in the GUI pane, enabled public sharing, switched to VS Code to live-code the ArcGIS JS 4.30 client, and verified the live `9 elements / 4 pipes` trace highlight in Chrome):
+100% live autonomous execution recorded with real-time `cua` commands — **native 46-box UIA Set-of-Marks → 1-turn REPL cross-app control → 1.4 ms OS modal guard → zero-UIA Unreal Engine 5.5 live 3D Transform, Blueprint compile, pure-Pillow icon Play & relative-mouse PIE**:
 
-| 1. Tracing Pipes & Snapping Valves in GeoScene Pro | 2. Pure-GUI Geoprocessing Topology QC & Trace Network |
+![15s Full Showcase Demo](https://github.com/gongzhang9396-ui/windows-computer-use/releases/download/v0.5.0/03_ultimate_fusion.webp)
+
+| 1. Native 46-Box UIA Set-of-Marks & Modal Guard | 2. Zero-UIA Unreal Engine 5.5 Live 3D Scene |
 | :---: | :---: |
-| ![GeoScene Pro Road Tracing](docs/assets/01_pro_road_tracing.jpg) | ![GeoScene Pro Pure GUI Geoprocessing](docs/assets/02_pro_pure_gui_gp.jpg) |
-| **3. Live-Coding ArcGIS JS 4.30 in VS Code** | **4. Live Browser Trace Highlight (9 Elements / 155 ms)** |
-| ![VS Code Live Coding](docs/assets/03_vscode_live_coding.jpg) | ![Chrome Live Trace Highlight](docs/assets/04_web_trace_result.jpg) |
+| ![Native 46-box UIA Set-of-Marks](docs/assets/00_uia_som_46boxes.jpg) | ![UE 5.5 3D Transport Ship Scene](docs/assets/01_ue5_cf_transport_ship.jpg) |
+| **3. Pure-GUI Blueprint Node Wiring & Compile** | **4. Pure-Pillow Icon Play + Win32 Relative Mouse PIE** |
+| ![UE 5.5 Blueprint Node Wiring](docs/assets/02_ue5_blueprint_wired.jpg) | ![UE 5.5 PIE Gameplay](docs/assets/03_ue5_pie_battle.jpg) |
 
-> Sanitized frontend demo, interactive HTML slides, and pure-GUI orchestration example 👉 [`examples/geoscene-trace-demo/`](examples/geoscene-trace-demo/)
+> Focused demos on [Release v0.5.0](https://github.com/gongzhang9396-ui/windows-computer-use/releases/tag/v0.5.0) (narrated CN/EN MP4s + WebPs) · Runnable examples 👉 [`examples/ue5-and-everyday-apps/`](examples/ue5-and-everyday-apps/)
 
 ---
 
 ## Why This Engine? Key Engineering Advantages
 
-Typical computer-use agents send a full-resolution screenshot to an LLM on every click and guess raw pixel coordinates. On heavyweight Windows desktop apps (**GeoScene Pro / ArcGIS Pro, CAD, Office, video editors**), that blows out context within 10 steps, drifts under 125%/150% DPI scaling, garbles CJK text, and crawls.
+Typical computer-use agents send a full-resolution screenshot to an LLM on every click and guess raw pixel coordinates. On heavyweight Windows desktop apps (**Unreal Engine 5, Blender, CAD, Office, video editors**), that blows out context within 10 steps, drifts under 125%/150% DPI scaling, garbles CJK text, and crawls.
 
 **`windows-computer-use` solves these pain points at the Windows OS layer:**
 
@@ -46,7 +49,7 @@ Typical computer-use agents send a full-resolution screenshot to an LLM on every
 2. **DeepSeek-Style Persistent Code Execution (`desktop_run_code`) + `v0.5.0` Reliability & Speed Primitives**
    - Injects a persistent `cua` Python runtime supporting loops, conditionals, state waits, and multi-app switching — **compressing 20 LLM round-trips into 1 call** while projecting only selected text or ROI crops back via `inspect()`.
    - **Strict Focus, Safe Close & Zero-OCR Modal Guard (`v0.5.0`)**: `cua.focus(..., strict=True)` verifies real `GetForegroundWindow() == hwnd` (auto-retries via `AttachThreadInput`, reports `covered_by_title`), `cua.close_window()` sends safe `WM_CLOSE` with `IsWindow` polling, and `cua.handle_modal()` probes dialogs via pure Win32 in **~1.4 ms (0 OCR / 0 screenshots when no modal exists)**.
-   - **~20 ms Fast Capture, Local Region Waits & Relative Mouse (`v0.5.0`)**: `cua.observe(include_uia=False, include_ocr="never")` captures 1920×1040 in **~20.6 ms** (~30 ms with `.jpg` export); `cua.wait_region_change()` / `cua.wait_region_settle()` replace blind `sleep()` without taskbar interference; `cua.mouse_move_rel(dx, dy)` unlocks mouse-locked 3D viewports, CAD orbit, games, and RDP via pure Win32 `MOUSEEVENTF_MOVE`.
+   - **~20 ms Fast Capture, Local Region Waits & Relative Mouse (`v0.5.0`)**: `cua.observe(include_uia=False, include_ocr="never")` captures 1920×1040 in **~20.6 ms** (~30.1 ms with `.jpg` export); `cua.wait_region_change()` / `cua.wait_region_settle()` replace blind `sleep()` without taskbar interference; `cua.mouse_move_rel(dx, dy)` unlocks mouse-locked 3D viewports, CAD orbit, games, and RDP via pure Win32 `MOUSEEVENTF_MOVE`.
    - Automatically releases all held mouse buttons and modifier keys in reverse order on error, plus a hardware kill-switch (top-left corner / `Pause` / `Ctrl+Alt+Shift+Q`) for instant human takeover.
 3. **Rock-Solid CJK & Unicode Input**: `SendInput(KEYEVENTF_UNICODE)` plus lossless clipboard-snapshot paste handles long file paths and Chinese/Japanese/accented parameters cleanly.
 4. **Strict Separation: Pure Control by Default, Recording Strictly Opt-In**
@@ -57,19 +60,16 @@ Typical computer-use agents send a full-resolution screenshot to an LLM on every
 
 ## Real-World Speed Benchmarks
 
-Measured on a full 3-act workflow across **GeoScene Pro 6.1** (complex WPF UI) + **Chrome** + **VS Code** (drawing 4 road pipes & 5 snapped valves, running 5 topology QC GP tools, 4 Trace Network & Branch Versioning GP tools, public web layer publishing, live-coding 30+ lines in VS Code, and live browser trace verification):
+Measured live on Windows 10/11 (`1920×1040`) across both native UIA apps (Calculator, Notepad, VS Code, Chrome) and zero-UIA GPU engines (**Unreal Engine 5.5**, **Blender**):
 
 | Stage / Operation | Pure-GUI Time | Notes |
 |---|---:|---|
-| Fast `observe()` (`include_uia=False, include_ocr="never"`) | **~20.6 ms** (mem) / **~30.1 ms** (`.jpg`) | Persistent `mss` + lazy encode (`1920×1040`); `handle_modal()` **~1.4 ms** (0 OCR) |
+| Fast `observe()` (`include_uia=False, include_ocr="never"`) | **~20.6 ms** (mem) / **~30.1 ms** (`.jpg`) | Persistent thread-local `mss` + lazy encode (`1920×1040`) |
+| Zero-OCR modal guard `handle_modal()` (idle / active) | **~1.4 ms** (no modal) / **~285 ms** (dismiss) | Pure Win32 modal probe (`0 OCR` / `0 screenshots` when idle) |
 | Pure-Pillow icon match (`400×100` ROI, `28×28` icon) | **~28.0 ms** | Zero OpenCV/NumPy dependency; `compute_frame_mad` **~0.32 ms** |
-| Single UIA lookup / WinRT OCR localization | **~50 – 350 ms** | Local ROI crop, zero full-screen image tokens |
-| Act 1: Drawing 4 pipes & snapping 5 valves over imagery | **80.5 s** | Includes snapping pauses & human-paced cursor |
-| Act 2: 9 Geoprocessing tools + public Web Layer publish | **~4 – 6 min** | 3× faster using single-step `clear_first=True` input |
-| Act 3: VS Code live coding + Chrome refresh & trace verify | **63.0 s** | Seamless multi-window focus switching |
-| **Total 3-Act Pure Desktop Operation** | **9 min 12 s** (with demo pauses)<br>**~6 – 7 min** (standard automation) | **On par with an experienced GIS engineer clicking manually**, 100% reproducible |
-
-> **Zero-UIA GPU Stress Test (Unreal Engine 5.5)**: Also verified end-to-end on UE 5.5's dark GPU-rendered Slate UI (`UIA = 0`) — built a playable 3D Sci-Fi FPS arena purely through GUI (4 compiled Blueprints with dragged node pins, 14 physics actors, PIE playtest), including **batch-configuring 14 actors (~100 numeric fields) in 69 seconds** via persistent `desktop_run_code`.
+| Single UIA Set-of-Marks lookup / WinRT OCR localization | **~50 – 350 ms** | Local ROI crop, zero full-screen image tokens |
+| Cross-app everyday flow (Calc + Notepad + OS Save modal) | **~11 s** (1 REPL call) | 46 UIA boxes, strict focus switch, lossless CJK Unicode, auto modal guard |
+| Zero-UIA UE 5.5 batch build (14 actors, ~100 numeric fields) | **69 s** (1 REPL phase) | Dark GPU Slate UI (`UIA = 0`), Blueprint compile + PIE playtest |
 
 ---
 
@@ -150,10 +150,10 @@ windows-computer-use/
 ├── src/win_cu/               # Core engine (Win32 DPI / UIA / WinRT OCR / persistent REPL / opt-in demo recorder)
 ├── plugin/                   # Antigravity / MCP plugin manifest, rules, and skill definition
 ├── tests/                    # 23 core unit tests
-├── benchmarks/               # GeoScene Pro 3D white-model benchmark & callout preview images
-├── docs/assets/              # Sanitized showcase screenshots
+├── benchmarks/               # Clean UIA Set-of-Marks OCR benchmark image
+├── docs/assets/              # Live showcase screenshots (UIA SoM + Unreal Engine 5.5 + Blender)
 ├── examples/
-│   └── geoscene-trace-demo/  # Sanitized 3-app pure-GUI Trace Network example
+│   └── ue5-and-everyday-apps/# Runnable pure-GUI everyday-app & zero-UIA UE 5.5 examples
 └── pyproject.toml
 ```
 
@@ -162,8 +162,8 @@ windows-computer-use/
 ## Security & Scope
 
 - **No Privilege Escalation**: elevated/UAC windows surface `ADMIN_UIPI_BLOCKED` cleanly — Windows UIPI boundaries are never bypassed.
-- **Zero Secrets in Git**: contains no API keys, `.sde` database connections, personal voice recordings, or private hostnames.
-- **Best-Fit Scope**: excels at enterprise desktop forms, menus, tool chains, cross-app workflows, and snap-assisted drawing; not intended for freehand pixel-level illustration.
+- **Zero Secrets in Git**: contains no API keys, private credentials, personal voice recordings, or internal hostnames.
+- **Best-Fit Scope**: excels at desktop forms, menus, tool chains, cross-app workflows, 3D editors, and snap-assisted controls; not intended for freehand pixel-level illustration.
 
 ---
 

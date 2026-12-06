@@ -92,22 +92,22 @@ class TestWinRTOcr(unittest.TestCase):
         # Tight rect must target ONLY '配置' (150..174), NOT the whole line (100..224)!
         self.assertEqual((tight_rect.left, tight_rect.right), (150, 174))
 
-    def test_real_geoscene_pro_screenshot_ocr(self) -> None:
+    def test_real_desktop_screenshot_ocr(self) -> None:
         if not ocr_engine.is_available():
             self.skipTest("WinRT OCR not available")
-        shot = Path(__file__).resolve().parent.parent / "benchmarks" / "v2_getcount_done.png"
+        shot = Path(__file__).resolve().parent.parent / "benchmarks" / "uia_som_calculator_notepad.jpg"
         if not shot.exists():
             self.skipTest("Benchmark screenshot missing")
         im = Image.open(shot)
-        # Crop right Geoprocessing pane (77%..100% X, 17%..97% Y)
+        # Crop left Calculator header region (0%..33% X, 0%..25% Y)
         w, h = im.size
-        crop_rect = Rect(int(w * 0.77), int(h * 0.17), w, int(h * 0.97))
+        crop_rect = Rect(0, 0, int(w * 0.33), int(h * 0.25))
         crop = im.crop((crop_rect.left, crop_rect.top, crop_rect.right, crop_rect.bottom))
         lines, ms = ocr_engine.recognize_image(crop, crop_rect)
-        self.assertGreater(len(lines), 5)
+        self.assertGreaterEqual(len(lines), 2)
         self.assertLess(ms, 2000)
-        gp_hits = ocr_engine.find_query_in_lines(lines, "地理处理")
-        self.assertGreaterEqual(len(gp_hits), 1)
+        hits = ocr_engine.find_query_in_lines(lines, "历史记录")
+        self.assertGreaterEqual(len(hits), 1)
 
     def test_fuzzy_ocr_matching_and_length_guard(self) -> None:
         # 1. Synthetic line "0 地图一 3D" -> fuzzy query "地图_3D" must hit >=0.66 and exclude "0"
@@ -188,7 +188,7 @@ class TestV3RuntimeAndDemoRecorder(unittest.TestCase):
         self.assertIn("True", r3.stdout)
 
     def test_demo_recorder_annotated_png_srt_md_and_docx_export(self) -> None:
-        shot = Path(__file__).resolve().parent.parent / "benchmarks" / "v2_getcount_done.png"
+        shot = Path(__file__).resolve().parent.parent / "benchmarks" / "uia_som_calculator_notepad.jpg"
         if shot.exists():
             raw_img = Image.open(shot).convert("RGB")
         else:
@@ -197,7 +197,7 @@ class TestV3RuntimeAndDemoRecorder(unittest.TestCase):
         cap_rect = Rect(0, 0, raw_img.width, raw_img.height)
         with tempfile.TemporaryDirectory() as tmp:
             rec = demo_recorder.DemoRecorder()
-            rec.start(tmp, title="GeoScene Pro 获取计数演示手册", record_video=False)
+            rec.start(tmp, title="Windows Desktop Automation SOP Demo", record_video=False)
             rec.record_step(
                 description="点击「分析」选项卡",
                 action="click_text('分析')",

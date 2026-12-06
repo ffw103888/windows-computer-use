@@ -18,7 +18,7 @@ from .models import Observation
 mcp = MCPServer(
     name="windows-computer-use",
     instructions=(
-        "Windows Desktop Computer Use v3 server. Supports BOTH high-speed programmatic execution "
+        "Windows Desktop Computer Use v0.5 server. Supports BOTH high-speed programmatic execution "
         "(`desktop_run_code` with persistent `cua` Python session + `inspect()`, plus `desktop_reset`) "
         "AND direct semantic/visual tools (`desktop_windows`, `desktop_find_text`, `desktop_click_text`, "
         "`desktop_wait_text`, `desktop_observe`, `desktop_batch`, `desktop_demo`). "
@@ -38,6 +38,8 @@ def _obs_to_blocks(
     uia_diff_only: bool = False,
     include_image: bool = True,
 ) -> list[TextContent | ImageContent]:
+    if include_image and not obs.unchanged and obs.annotated_image_bytes is None:
+        _engine.ensure_observation_bytes(obs)
     body = _engine.format_observation_text(obs, uia_diff_only=uia_diff_only)
     text = f"{prefix}\n{body}" if prefix else body
     blocks: list[TextContent | ImageContent] = [TextContent(type="text", text=text)]
@@ -84,10 +86,10 @@ def desktop_windows(
     height: int | None = None,
     allowed_processes: list[str] | None = None,
 ) -> list[TextContent]:
-    """List, focus, maximize, restore, minimize, or resize Windows desktop windows.
+    """List, focus, maximize, restore, minimize, close, or resize Windows desktop windows.
 
     Args:
-        action: 'list' | 'focus' | 'maximize' | 'restore' | 'minimize' | 'move_resize' | 'set_allowlist'.
+        action: 'list' | 'focus' | 'maximize' | 'restore' | 'minimize' | 'close' | 'move_resize' | 'set_allowlist'.
         hwnd: Optional explicit window handle.
         title_contains: Case-insensitive substring filter for window title.
         process_name: Case-insensitive substring filter for executable name (e.g. 'GeoScenePro.exe').

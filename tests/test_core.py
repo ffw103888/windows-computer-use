@@ -67,7 +67,7 @@ class TestModelsAndGeometry(unittest.TestCase):
             "desktop_reset",
             "desktop_demo",
         }
-        self.assertTrue(expected.issubset(names), f"Missing MCP tools: {expected - names}")
+        self.assertEqual(names, expected, f"MCP tools mismatch (must remain strictly 16): {names ^ expected}")
 
 
 class TestWinRTOcr(unittest.TestCase):
@@ -452,6 +452,386 @@ class TestV04CoordinateSafetyAndAdaptiveEngine(unittest.TestCase):
             self.assertTrue(hasattr(fac, m), f"CuaFacade missing {m}")
         for fn in (mcp_server.desktop_click, mcp_server.desktop_type, mcp_server.desktop_drag, mcp_server.desktop_scroll):
             self.assertIn("space", inspect.signature(fn).parameters)
+
+
+class TestV05GeneralCapabilities(unittest.TestCase):
+    def test_v05_focus_strict_foreground_verification_and_covered_by(self) -> None:
+        from unittest import mock
+        from win_cu import win32_api
+        from win_cu.models import WindowInfo
+
+        target = WindowInfo(
+            hwnd=5001, pid=8080, process_name="Editor.exe", title="Main Level",
+            class_name="EditorWnd", rect=Rect(0, 0, 1920, 1040),
+            is_minimized=False, is_maximized=True, is_foreground=False,
+            is_elevated=False,
+        )
+        # Simulate Windows false positive: SetForegroundWindow returns 1, yet GetForegroundWindow stays on sibling 5002!
+        with (
+            mock.patch.object(win32_api.user32, "IsWindow", return_value=1),
+            mock.patch.object(win32_api.user32, "IsIconic", return_value=0),
+            mock.patch.object(win32_api.user32, "BringWindowToTop", return_value=1),
+            mock.patch.object(win32_api.user32, "SetForegroundWindow", return_value=1),
+            mock.patch.object(win32_api.user32, "GetForegroundWindow", return_value=5002),
+            mock.patch.object(win32_api.user32, "GetWindowThreadProcessId", return_value=1234),
+            mock.patch.object(win32_api.user32, "AttachThreadInput", return_value=1),
+            mock.patch.object(win32_api.user32, "SetWindowPos", return_value=1),
+            mock.patch.object(win32_api.user32, "ShowWindow", return_value=1),
+        ):
+            self.assertFalse(win32_api.focus_window(5001, "focus"))
+
+        eng = DesktopEngine()
+        with (
+            mock.patch.object(eng, "resolve_window", return_value=target),
+            mock.patch("win_cu.win32_api.focus_window", return_value=False),
+            mock.patch("win_cu.win32_api.get_window_info", return_value=target),
+            mock.patch("win_cu.win32_api.get_foreground_hwnd", return_value=5002),
+            mock.patch("win_cu.win32_api.get_window_title", return_value="Blueprint SubWindow"),
+        ):
+            ok, win, msg = eng.manage_window(action="focus", hwnd=5001, strict=False)
+            self.assertFalse(ok)
+            self.assertIsNotNone(win)
+            assert win is not None
+            self.assertFalse(win.is_foreground)
+            self.assertEqual(win.covered_by_hwnd, 5002)
+            self.assertEqual(win.covered_by_title, "Blueprint SubWindow")
+            self.assertIn("COVERED_BY", win.compact_line())
+            self.assertIn("Blueprint SubWindow", msg)
+
+            with self.assertRaises(RuntimeError) as ctx:
+                eng.manage_window(action="focus", hwnd=5001, strict=True)
+            self.assertIn("Blueprint SubWindow", str(ctx.exception))
+
+    def test_v05_close_window_wm_close_and_timeout(self) -> None:
+        from unittest import mock
+        from win_cu import win32_api
+        from win_cu.models import WindowInfo
+
+        win = WindowInfo(
+            hwnd=6001, pid=9090, process_name="App.exe", title="SubWindow",
+            class_name="SubWnd", rect=Rect(100, 100, 900, 700),
+            is_minimized=False, is_maximized=False, is_foreground=True,
+            is_elevated=False,
+        )
+        eng = DesktopEngine()
+        eng.target_hwnd = 6001
+
+        # Case 1: window closes after WM_CLOSE -> returns True and clears target_hwnd
+        with (
+            mock.patch.object(eng, "resolve_window", return_value=win),
+            mock.patch.object(win32_api.user32, "IsWindow", side_effect=[1, 1, 0]),
+            mock.patch.object(win32_api.user32, "PostMessageW", return_value=1) as post_mock,
+        ):
+            self.assertTrue(eng.close_window(hwnd=6001, timeout_s=0.5))
+            post_mock.assert_called_once_with(6001, win32_api.WM_CLOSE, 0, 0)
+            self.assertIsNone(eng.target_hwnd)
+
+        # Case 2: save prompt keeps window alive -> returns False cleanly on timeout
+        with (
+            mock.patch.object(eng, "resolve_window", return_value=win),
+            mock.patch.object(win32_api.user32, "IsWindow", return_value=1),
+            mock.patch.object(win32_api.user32, "PostMessageW", return_value=1),
+        ):
+            self.assertFalse(eng.close_window(hwnd=6001, timeout_s=0.08))
+
+    def test_v05_handle_modal_zero_ocr_fast_path_and_priority_click(self) -> None:
+        from unittest import mock
+        from win_cu.models import TextMatch, WindowInfo
+
+        eng = DesktopEngine()
+        eng.target_hwnd = 7001
+
+        # Case 1: No modal popup -> returns None immediately with ZERO find_text / OCR calls!
+        with (
+            mock.patch("win_cu.input_driver.check_safety_guard"),
+            mock.patch("win_cu.win32_api.is_window", return_value=True),
+            mock.patch("win_cu.win32_api.get_window_pid", return_value=4444),
+            mock.patch("win_cu.win32_api.find_modal_popups", return_value=[]),
+            mock.patch.object(eng, "find_text") as find_mock,
+        ):
+            self.assertIsNone(eng.handle_modal())
+            find_mock.assert_not_called()
+
+        # Case 2: Modal exists -> runs find_text ONLY on modal HWND and respects button priority order
+        modal = WindowInfo(
+            hwnd=7002, pid=4444, process_name="App.exe", title="Confirm",
+            class_name="#32770", rect=Rect(600, 400, 960, 580),
+            is_minimized=False, is_maximized=False, is_foreground=True,
+            is_elevated=False,
+        )
+        m_ok = TextMatch(text="OK", line_text="OK", rect=Rect(700, 520, 760, 550), norm_center=(360, 750), source="UIA", score=1.0)
+        m_confirm = TextMatch(text="确认", line_text="确认", rect=Rect(800, 520, 860, 550), norm_center=(638, 750), source="OCR", score=1.0)
+        with (
+            mock.patch("win_cu.input_driver.check_safety_guard"),
+            mock.patch("win_cu.win32_api.is_window", side_effect=[True, False]),
+            mock.patch("win_cu.win32_api.get_window_pid", return_value=4444),
+            mock.patch("win_cu.win32_api.find_modal_popups", return_value=[modal]),
+            mock.patch.object(eng, "find_text", return_value=([m_ok, m_confirm], modal.rect, "ok")) as find_mock,
+            mock.patch("win_cu.input_driver.click_at") as click_mock,
+        ):
+            clicked = eng.handle_modal(buttons=("确认", "OK"), timeout_s=0.2)
+            self.assertEqual(clicked, "确认")
+            self.assertEqual(find_mock.call_args.kwargs["hwnd"], 7002)
+            click_mock.assert_called_once()
+            self.assertEqual(click_mock.call_args.args[:2], m_confirm.screen_center)
+
+    def test_v05_fast_observe_path_and_lazy_inspect_encoding(self) -> None:
+        from unittest import mock
+        from win_cu.models import WindowInfo
+
+        eng = DesktopEngine()
+        main_win = WindowInfo(
+            hwnd=8001, pid=5555, process_name="FastApp.exe", title="Canvas",
+            class_name="CanvasWnd", rect=Rect(0, 0, 1280, 720),
+            is_minimized=False, is_maximized=False, is_foreground=True,
+            is_elevated=False,
+        )
+        eng.target_hwnd = 8001
+        eng._last_target_window = main_win
+        fake_img = Image.new("RGB", (1280, 720), (30, 40, 50))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clean_jpg = Path(tmp) / "fast.jpg"
+            with (
+                mock.patch("win_cu.win32_api.is_window", return_value=True),
+                mock.patch("win_cu.win32_api.user32.IsIconic", return_value=0),
+                mock.patch("win_cu.win32_api.get_window_rect", return_value=main_win.rect),
+                mock.patch("win_cu.win32_api.get_foreground_hwnd", return_value=8001),
+                mock.patch("win_cu.win32_api.get_virtual_screen_rect", return_value=Rect(0, 0, 1920, 1080)),
+                mock.patch("win_cu.win32_api.list_pid_windows") as enum_mock,
+                mock.patch("win_cu.vision.capture_rect_image", return_value=fake_img),
+                mock.patch("win_cu.vision.annotate_image") as ann_mock,
+            ):
+                obs = eng.observe(
+                    include_uia=False,
+                    include_ocr="never",
+                    draw_grid=False,
+                    save_clean_to=str(clean_jpg),
+                )
+                # Fast path MUST skip EnumWindows and SoM annotation, and defer JPEG encoding!
+                enum_mock.assert_not_called()
+                ann_mock.assert_not_called()
+                self.assertIsNone(obs.annotated_image_bytes)
+                self.assertTrue(clean_jpg.exists() and clean_jpg.stat().st_size > 200)
+
+                # Calling ensure_observation_bytes (as inspect() / MCP does) lazily encodes bytes!
+                data = eng.ensure_observation_bytes(obs)
+                self.assertIsNotNone(data)
+                assert data is not None
+                self.assertGreater(len(data), 200)
+                self.assertEqual(obs.annotated_image_bytes, data)
+
+    def test_v05_region_wait_change_and_settle_synthetic_frames(self) -> None:
+        from unittest import mock
+        from win_cu import vision
+
+        f_dark = Image.new("RGB", (200, 120), (20, 20, 20))
+        f_mid = Image.new("RGB", (200, 120), (140, 140, 140))
+        f_bright = Image.new("RGB", (200, 120), (240, 240, 240))
+
+        self.assertEqual(vision.compute_frame_mad(f_dark, f_dark), 0.0)
+        self.assertAlmostEqual(vision.compute_frame_mad(Image.new("RGB", (32, 32), (0, 0, 0)), Image.new("RGB", (32, 32), (255, 255, 255))), 1.0, places=3)
+        self.assertGreater(vision.compute_frame_mad(f_dark, f_mid), 0.4)
+
+        eng = DesktopEngine()
+        roi_rect = Rect(100, 100, 300, 220)
+
+        # 1. wait_region_change succeeds as soon as frame jumps
+        seq_change = [f_dark, f_dark, f_mid]
+        with (
+            mock.patch.object(eng, "_resolve_region_rect", return_value=(Rect(0, 0, 1920, 1080), roi_rect)),
+            mock.patch("win_cu.input_driver.check_safety_guard"),
+            mock.patch("win_cu.vision.capture_rect_image", side_effect=seq_change),
+        ):
+            self.assertTrue(eng.wait_region_change([0, 0, 200, 200], min_diff=0.05, timeout_s=2.0, poll_ms=15))
+
+        # 2. wait_region_change returns False on static frames timeout
+        with (
+            mock.patch.object(eng, "_resolve_region_rect", return_value=(Rect(0, 0, 1920, 1080), roi_rect)),
+            mock.patch("win_cu.input_driver.check_safety_guard"),
+            mock.patch("win_cu.vision.capture_rect_image", return_value=f_dark),
+        ):
+            self.assertFalse(eng.wait_region_change([0, 0, 200, 200], min_diff=0.02, timeout_s=0.08, poll_ms=15))
+
+        # 3. wait_region_settle waits past initial changes and returns True once frames stay stable
+        frames = [f_dark, f_mid, f_bright]
+        idx_holder = {"i": 0}
+
+        def _next_settle_frame(_r):
+            i = idx_holder["i"]
+            idx_holder["i"] += 1
+            return frames[i] if i < len(frames) else f_bright
+
+        with (
+            mock.patch.object(eng, "_resolve_region_rect", return_value=(Rect(0, 0, 1920, 1080), roi_rect)),
+            mock.patch("win_cu.input_driver.check_safety_guard"),
+            mock.patch("win_cu.vision.capture_rect_image", side_effect=_next_settle_frame),
+        ):
+            self.assertTrue(eng.wait_region_settle([0, 0, 200, 200], stable_ms=60, max_diff=0.005, timeout_s=2.0, poll_ms=15))
+            self.assertGreaterEqual(idx_holder["i"], 5)
+
+    def test_v05_mouse_move_rel_exact_sum_and_flags(self) -> None:
+        from unittest import mock
+
+        sent_events: list[tuple[int, int, int]] = []
+
+        def _fake_send(inputs):
+            for inp in inputs:
+                sent_events.append((int(inp.mi.dwFlags), int(inp.mi.dx), int(inp.mi.dy)))
+            return len(inputs)
+
+        with (
+            mock.patch("win_cu.input_driver.check_safety_guard"),
+            mock.patch("win_cu.input_driver._send_inputs", side_effect=_fake_send),
+        ):
+            input_driver.move_mouse_relative(dx=17, dy=-13, steps=5, duration_ms=0)
+            self.assertEqual(len(sent_events), 5)
+            for flags, _dx, _dy in sent_events:
+                self.assertEqual(flags, input_driver.MOUSEEVENTF_MOVE)
+                self.assertEqual(flags & input_driver.MOUSEEVENTF_ABSOLUTE, 0)
+                self.assertEqual(flags & input_driver.MOUSEEVENTF_VIRTUALDESK, 0)
+            self.assertEqual(sum(e[1] for e in sent_events), 17)
+            self.assertEqual(sum(e[2] for e in sent_events), -13)
+
+            sent_events.clear()
+            input_driver.move_mouse_relative(dx=-123, dy=89, steps=7, duration_ms=0)
+            self.assertEqual(sum(e[1] for e in sent_events), -123)
+            self.assertEqual(sum(e[2] for e in sent_events), 89)
+
+    def test_v05_icon_matching_pillow_and_optional_backends_plus_real_icon(self) -> None:
+        from PIL import ImageDraw
+        from unittest import mock
+        from win_cu import vision
+
+        # Build a synthetic 400x100 dark toolbar with 2 identical "Play ▶" icons + 1 distractor square
+        toolbar = Image.new("RGB", (400, 100), (34, 38, 46))
+        tdraw = ImageDraw.Draw(toolbar)
+        # Subtle toolbar border & distractor button
+        tdraw.rectangle([0, 0, 399, 99], outline=(60, 66, 78))
+        tdraw.rectangle([16, 36, 44, 64], fill=(80, 90, 105), outline=(210, 210, 210), width=2)
+
+        # Create a 24x24 Play triangle icon template
+        icon = Image.new("RGB", (24, 24), (34, 38, 46))
+        idraw = ImageDraw.Draw(icon)
+        idraw.rounded_rectangle([1, 1, 22, 22], radius=4, fill=(48, 54, 66), outline=(95, 105, 120))
+        idraw.polygon([(8, 5), (8, 18), (19, 11)], fill=(64, 215, 110))
+
+        # Paste icon at two positions: (120, 38) and (290, 38)
+        toolbar.paste(icon, (120, 38))
+        toolbar.paste(icon, (290, 38))
+
+        cap_rect = Rect(500, 200, 900, 300)
+        base_rect = Rect(0, 0, 1920, 1040)
+
+        backends_to_test = ["pillow"]
+        try:
+            import numpy  # noqa: F401
+            backends_to_test.append("numpy")
+        except Exception:
+            pass
+        try:
+            import cv2  # noqa: F401
+            backends_to_test.append("cv2")
+        except Exception:
+            pass
+
+        for be in backends_to_test:
+            hits = vision.match_template(
+                haystack_img=toolbar,
+                template_img=icon,
+                capture_rect=cap_rect,
+                base_rect=base_rect,
+                threshold=0.90,
+                scales=(1.0,),
+                template_path="play.png",
+                backend=be,
+            )
+            self.assertEqual(len(hits), 2, f"Backend {be} expected 2 hits, got {hits}")
+            centers = sorted(h.screen_center for h in hits)
+            self.assertAlmostEqual(centers[0][0], 500 + 120 + 12, delta=1)
+            self.assertAlmostEqual(centers[0][1], 200 + 38 + 12, delta=1)
+            self.assertAlmostEqual(centers[1][0], 500 + 290 + 12, delta=1)
+            self.assertAlmostEqual(centers[1][1], 200 + 38 + 12, delta=1)
+            for h in hits:
+                self.assertGreaterEqual(h.score, 0.98)
+                self.assertEqual(len(h.bbox_px), 4)
+                self.assertIsNotNone(h.window_norm_center)
+                self.assertIn("<ICON>", h.compact_line(1))
+
+        # Multi-scale check (icon pasted at 1.25x = 30x30) on pure Pillow backend
+        big_icon = icon.resize((30, 30), Image.Resampling.LANCZOS)
+        toolbar_ms = Image.new("RGB", (300, 90), (34, 38, 46))
+        toolbar_ms.paste(big_icon, (140, 30))
+        ms_hits = vision.match_template(
+            haystack_img=toolbar_ms,
+            template_img=icon,
+            capture_rect=Rect(0, 0, 300, 90),
+            threshold=0.88,
+            scales=(1.0, 1.25),
+            backend="pillow",
+        )
+        self.assertEqual(len(ms_hits), 1)
+        self.assertAlmostEqual(ms_hits[0].scale, 1.25, places=2)
+        self.assertAlmostEqual(ms_hits[0].screen_center[0], 155, delta=2)
+        self.assertAlmostEqual(ms_hits[0].screen_center[1], 45, delta=2)
+
+        # Real-screenshot toolbar icon test (benchmarks/v2_getcount_done.png) with pure Pillow backend
+        shot = Path(__file__).resolve().parent.parent / "benchmarks" / "v2_getcount_done.png"
+        if shot.exists():
+            im = Image.open(shot).convert("RGB")
+            ribbon = im.crop((0, 40, min(600, im.width), min(160, im.height)))
+            # Crop a genuine 28x28 toolbar icon at (210, 26) inside the ribbon
+            real_icon = ribbon.crop((210, 26, 238, 54))
+            real_hits = vision.match_template(
+                haystack_img=ribbon,
+                template_img=real_icon,
+                capture_rect=Rect(0, 40, ribbon.width, 40 + ribbon.height),
+                threshold=0.95,
+                backend="pillow",
+            )
+            self.assertGreaterEqual(len(real_hits), 1)
+            self.assertAlmostEqual(real_hits[0].screen_center[0], 224, delta=1)
+            self.assertAlmostEqual(real_hits[0].screen_center[1], 40 + 40, delta=1)
+
+        # Verify CuaFacade, crop_template, click_icon, inspect(IconMatch), and API_REFERENCE_DOC
+        eng = DesktopEngine()
+        rt = code_runtime.PersistentCodeRuntime(eng)
+        for name in (
+            "close_window",
+            "handle_modal",
+            "wait_region_change",
+            "wait_region_settle",
+            "mouse_move_rel",
+            "crop_template",
+            "find_icon",
+            "click_icon",
+        ):
+            self.assertTrue(hasattr(rt._cua, name), f"CuaFacade missing v0.5 method {name}")
+            self.assertIn(name, code_runtime.API_REFERENCE_DOC)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpl_file = Path(tmp) / "play.png"
+            with (
+                mock.patch.object(eng, "_resolve_region_rect", return_value=(base_rect, cap_rect)),
+                mock.patch("win_cu.vision.capture_rect_image", side_effect=[icon, toolbar]),
+                mock.patch.object(eng, "_preflight_target"),
+                mock.patch("win_cu.input_driver.click_at") as click_mock,
+            ):
+                saved = eng.crop_template([0, 0, 100, 100], save_to=tmpl_file)
+                self.assertTrue(Path(saved).exists())
+                matched = eng.click_icon(tmpl_file, occurrence=2, threshold=0.90, backend="pillow")
+                self.assertGreaterEqual(matched.score, 0.98)
+                click_mock.assert_called_once()
+                self.assertEqual(click_mock.call_args.args[:2], matched.screen_center)
+
+            # Verify inspect() formats IconMatch cleanly inside desktop_run_code
+            r = rt.run(
+                "from win_cu.models import IconMatch, Rect\n"
+                "m = IconMatch(score=0.96, rect=Rect(10, 20, 34, 44), norm_center=(100, 200), template_path='play.png')\n"
+                "inspect([m])"
+            )
+            self.assertTrue(r.ok, r.error)
+            self.assertTrue(any("<ICON>" in t and "play.png" in t for t in r.inspected_texts))
 
 
 if __name__ == "__main__":

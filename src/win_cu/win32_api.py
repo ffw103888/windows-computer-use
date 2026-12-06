@@ -23,9 +23,13 @@ DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAKED = 14
 MONITOR_DEFAULTTONEAREST = 2
+WM_CLOSE = 0x0010
 WM_IME_CONTROL = 0x0283
 IMC_SETOPENSTATUS = 0x0006
 SMTO_ABORTIFHUNG = 0x0002
+
+GW_OWNER = 4
+HWND_TOP = 0
 
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
@@ -41,6 +45,7 @@ SW_MINIMIZE = 6
 SW_RESTORE = 9
 
 GWL_EXSTYLE = -20
+WS_EX_DLGMODALFRAME = 0x00000001
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_NOACTIVATE = 0x08000000
@@ -102,6 +107,19 @@ user32.IsZoomed.argtypes = [wintypes.HWND]
 user32.IsZoomed.restype = wintypes.BOOL
 user32.IsWindow.argtypes = [wintypes.HWND]
 user32.IsWindow.restype = wintypes.BOOL
+user32.IsWindowEnabled.argtypes = [wintypes.HWND]
+user32.IsWindowEnabled.restype = wintypes.BOOL
+user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetWindow.restype = wintypes.HWND
+user32.GetLastActivePopup.argtypes = [wintypes.HWND]
+user32.GetLastActivePopup.restype = wintypes.HWND
+user32.PostMessageW.argtypes = [
+    wintypes.HWND,
+    wintypes.UINT,
+    wintypes.WPARAM,
+    wintypes.LPARAM,
+]
+user32.PostMessageW.restype = wintypes.BOOL
 user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
 user32.GetWindowTextLengthW.restype = ctypes.c_int
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -700,6 +718,26 @@ def list_pid_windows(pid: int) -> list[WindowInfo]:
     return results
 
 
+def get_foreground_hwnd() -> int:
+    return int(user32.GetForegroundWindow() or 0)
+
+
+def is_window(hwnd: int) -> bool:
+    return bool(hwnd and user32.IsWindow(hwnd))
+
+
+def is_window_enabled(hwnd: int) -> bool:
+    return bool(hwnd and user32.IsWindowEnabled(hwnd))
+
+
+def get_window_owner(hwnd: int) -> int:
+    return int(user32.GetWindow(hwnd, GW_OWNER) or 0) if hwnd else 0
+
+
+def get_last_active_popup(hwnd: int) -> int:
+    return int(user32.GetLastActivePopup(hwnd) or 0) if hwnd else 0
+
+
 def get_foreground_window_info() -> WindowInfo | None:
     enable_dpi_awareness()
     fg = int(user32.GetForegroundWindow() or 0)
@@ -707,7 +745,7 @@ def get_foreground_window_info() -> WindowInfo | None:
 
 
 def focus_window(hwnd: int, action: str = "focus") -> bool:
-    """Bring a window to foreground reliably, optionally maximizing/minimizing/restoring."""
+    """Bring a window to foreground reliably with strict GetForegroundWindow verification."""
     enable_dpi_awareness()
     if not hwnd or not user32.IsWindow(hwnd):
         return False
@@ -724,11 +762,12 @@ def focus_window(hwnd: int, action: str = "focus") -> bool:
         return True
 
     user32.BringWindowToTop(hwnd)
-    if user32.SetForegroundWindow(hwnd):
+    user32.SetForegroundWindow(hwnd)
+    if int(user32.GetForegroundWindow() or 0) == hwnd:
         return True
 
-    # AttachThreadInput fallback to bypass Windows foreground lock timeout
-    fg_hwnd = user32.GetForegroundWindow()
+    # AttachThreadInput fallback to bypass foreground lock or same-PID sibling covering the target
+    fg_hwnd = int(user32.GetForegroundWindow() or 0)
     fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
     cur_tid = kernel32.GetCurrentThreadId()
     target_tid = user32.GetWindowThreadProcessId(hwnd, None)
@@ -738,8 +777,17 @@ def focus_window(hwnd: int, action: str = "focus") -> bool:
     try:
         if fg_tid and fg_tid != cur_tid:
             attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
-        if target_tid and target_tid != cur_tid:
+        if target_tid and target_tid != cur_tid and target_tid != fg_tid:
             attached_target = bool(user32.AttachThreadInput(cur_tid, target_tid, True))
+        user32.SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        )
         user32.BringWindowToTop(hwnd)
         user32.ShowWindow(hwnd, SW_SHOW)
         user32.SetForegroundWindow(hwnd)
@@ -751,6 +799,129 @@ def focus_window(hwnd: int, action: str = "focus") -> bool:
 
     time.sleep(0.05)
     return int(user32.GetForegroundWindow() or 0) == hwnd
+
+
+def close_window(hwnd: int, timeout_s: float = 3.0) -> bool:
+    """Safely send WM_CLOSE and poll IsWindow until dismissed or timed out."""
+    enable_dpi_awareness()
+    if not hwnd or not user32.IsWindow(hwnd):
+        return True
+    if not user32.PostMessageW(hwnd, WM_CLOSE, 0, 0):
+        return False
+    deadline = time.perf_counter() + max(0.0, float(timeout_s))
+    while True:
+        if not user32.IsWindow(hwnd):
+            return True
+        if time.perf_counter() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def find_modal_popups(
+    target_hwnd: int | None = None,
+    pid: int | None = None,
+) -> list[WindowInfo]:
+    """Zero-OCR Win32 modal/dialog probe (< 2ms). Returns visible modal popups in priority order."""
+    enable_dpi_awareness()
+    fg_hwnd = int(user32.GetForegroundWindow() or 0)
+    target_h = int(target_hwnd) if (target_hwnd and user32.IsWindow(target_hwnd)) else 0
+    if not pid and target_h:
+        pid = get_window_pid(target_h)
+    target_pid = int(pid or 0)
+
+    popup_hwnd = 0
+    target_disabled = False
+    if target_h:
+        cand = int(user32.GetLastActivePopup(target_h) or 0)
+        if cand and cand != target_h:
+            popup_hwnd = cand
+        target_disabled = not bool(user32.IsWindowEnabled(target_h))
+
+    if target_pid <= 0 and not popup_hwnd:
+        return []
+
+    elevated = is_process_elevated(target_pid) if target_pid > 0 else False
+    uipi_blocked = elevated and not is_current_process_elevated()
+    proc_name = get_process_name(target_pid) if target_pid > 0 else ""
+
+    found: list[WindowInfo] = []
+    seen: set[int] = set()
+
+    def _inspect_candidate(h: int, force_modal: bool = False) -> WindowInfo | None:
+        if not h or h == target_h or h in seen:
+            return None
+        if not user32.IsWindowVisible(h) or is_window_cloaked(h) or user32.IsIconic(h):
+            return None
+        if user32.IsZoomed(h):
+            return None
+        rect = get_window_rect(h)
+        if rect.width < 40 or rect.height < 30:
+            return None
+        title = get_window_title(h)
+        cls = get_window_class(h)
+        if is_tooltip_window(h, cls, title):
+            return None
+
+        is_modal = force_modal or (h == popup_hwnd) or (cls == "#32770")
+        if not is_modal:
+            try:
+                ex_style = int(user32.GetWindowLongW(h, GWL_EXSTYLE))
+            except Exception:
+                ex_style = 0
+            if ex_style & WS_EX_DLGMODALFRAME:
+                is_modal = True
+        if not is_modal:
+            owner = int(user32.GetWindow(h, GW_OWNER) or 0)
+            if target_h and owner == target_h:
+                is_modal = True
+            elif owner and not user32.IsWindowEnabled(owner):
+                is_modal = True
+        if not is_modal and target_disabled:
+            is_modal = True
+
+        if not is_modal:
+            return None
+
+        seen.add(h)
+        h_pid = target_pid or get_window_pid(h)
+        return WindowInfo(
+            hwnd=h,
+            pid=h_pid,
+            process_name=proc_name or get_process_name(h_pid),
+            title=title,
+            class_name=cls,
+            rect=rect,
+            is_minimized=False,
+            is_maximized=False,
+            is_foreground=(h == fg_hwnd),
+            is_elevated=elevated,
+            uipi_blocked=uipi_blocked,
+            is_tooltip=False,
+        )
+
+    # Prioritize canonical Win32 GetLastActivePopup first
+    if popup_hwnd:
+        info = _inspect_candidate(popup_hwnd, force_modal=True)
+        if info is not None:
+            found.append(info)
+
+    if target_pid > 0:
+        cb_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _enum_cb(hwnd, _lparam):
+            h = int(hwnd)
+            if h == target_h or h in seen:
+                return True
+            if get_window_pid(h) != target_pid:
+                return True
+            info = _inspect_candidate(h, force_modal=False)
+            if info is not None:
+                found.append(info)
+            return True
+
+        user32.EnumWindows(cb_type(_enum_cb), 0)
+
+    return found
 
 
 def move_resize_window(

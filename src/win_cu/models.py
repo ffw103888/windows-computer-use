@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 
@@ -125,6 +126,8 @@ class WindowInfo:
     is_elevated: bool
     uipi_blocked: bool = False
     is_tooltip: bool = False
+    covered_by_title: str = ""
+    covered_by_hwnd: int = 0
 
     def compact_line(self) -> str:
         flags: list[str] = []
@@ -138,6 +141,9 @@ class WindowInfo:
             flags.append("ADMIN_UIPI_BLOCKED")
         elif self.is_elevated:
             flags.append("ADMIN")
+        if self.covered_by_hwnd and not self.is_foreground:
+            cov = self.covered_by_title[:32] + ("…" if len(self.covered_by_title) > 32 else "")
+            flags.append(f'COVERED_BY="{cov}"({self.covered_by_hwnd})')
         flag_str = f" [{','.join(flags)}]" if flags else ""
         title = self.title[:80] + ("…" if len(self.title) > 80 else "")
         return (
@@ -221,6 +227,10 @@ class TextMatch:
         if self.screen_center == (0, 0) and self.rect.is_valid:
             self.screen_center = self.rect.center
 
+    @property
+    def bbox_px(self) -> tuple[int, int, int, int]:
+        return (self.rect.left, self.rect.top, self.rect.right, self.rect.bottom)
+
     def compact_line(self, index: int) -> str:
         t = " ".join(self.text.split())
         if len(t) > 48:
@@ -244,6 +254,39 @@ class TextMatch:
 
 
 @dataclass
+class IconMatch:
+    score: float
+    rect: Rect
+    norm_center: tuple[int, int]
+    screen_center: tuple[int, int] = (0, 0)
+    window_norm_center: tuple[int, int] | None = None
+    scale: float = 1.0
+    template_path: str = ""
+
+    def __post_init__(self) -> None:
+        if self.screen_center == (0, 0) and self.rect.is_valid:
+            self.screen_center = self.rect.center
+
+    @property
+    def bbox_px(self) -> tuple[int, int, int, int]:
+        return (self.rect.left, self.rect.top, self.rect.right, self.rect.bottom)
+
+    def compact_line(self, index: int) -> str:
+        name = Path(self.template_path).name if self.template_path else "icon"
+        win_tag = (
+            f" win=({self.window_norm_center[0]},{self.window_norm_center[1]})"
+            if self.window_norm_center is not None and self.window_norm_center != self.norm_center
+            else ""
+        )
+        scale_tag = f" @{self.scale:.2f}x" if abs(self.scale - 1.0) > 1e-3 else ""
+        return (
+            f'[{index}] <ICON> "{name}" score={self.score:.3f}{scale_tag} '
+            f'({self.norm_center[0]},{self.norm_center[1]}){win_tag} '
+            f'px=({self.screen_center[0]},{self.screen_center[1]})'
+        )
+
+
+@dataclass
 class Observation:
     timestamp: float
     capture_rect: Rect
@@ -263,6 +306,9 @@ class Observation:
     unchanged: bool = False
     is_zoomed: bool = False
     note: str = ""
+    _raw_image: Any = field(default=None, repr=False, compare=False)
+    _lazy_max_dim: int = field(default=1280, repr=False, compare=False)
+    _lazy_lossless: bool = field(default=False, repr=False, compare=False)
 
     def __repr__(self) -> str:
         img_tag = (

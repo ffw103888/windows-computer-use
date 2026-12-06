@@ -14,8 +14,8 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-16%20Passed-22C55E)](tests/test_core.py)
-[![Release](https://img.shields.io/badge/Release-v0.4.0-6366F1)](pyproject.toml)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-23%20Passed-22C55E)](tests/test_core.py)
+[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](pyproject.toml)
 
 ---
 
@@ -42,9 +42,11 @@ Typical computer-use agents send a full-resolution screenshot to an LLM on every
 1. **Hybrid Semantic + Visual Grounding (No Blind Pixel Guessing)**
    - **Per-Monitor DPI Aware V2 + DWM Extended Frame Bounds + Tooltip-Safe Coordinate Spaces (`v0.4.0`)**: eliminates 125%/150% scaling drift, Windows 7px shadow offsets, and hover-tooltip popup drift; supports explicit stateless `space="window"|"desktop"|"px"` plus `click_px`/`drag_px` helpers and dual `screen_center` / `window_norm_center` on every `TextMatch`.
    - **Cache-Backed & Adaptive UI Automation (`UIAutomationCore.dll`)**: prunes noisy WPF/Electron subtrees, captures same-PID popups/context menus, and **adaptively skips zero-UIA custom GPU windows** after 2 probes (saving 100–300 ms/step on engines like UE/Blender/Unity without hardcoding app names) while preserving native file dialogs.
-   - **Native WinRT OCR + Dark-UI Tiled Upscale Fallback (`v0.4.0`)**: `desktop_find_text`, `desktop_click_text`, and `desktop_wait_text` run locally with **zero vision token cost**; on any miss, automatically retries with high-contrast 2.5×–3.0× upscaled / 2×2 tiled OCR to rescue 11px dark-theme and saturated-button labels.
-2. **DeepSeek-Style Persistent Code Execution (`desktop_run_code`)**
+   - **Native WinRT OCR + Dark-UI Tiled Upscale Fallback (`v0.4.0`) + Zero-OpenCV Icon Matching (`v0.5.0`)**: `desktop_find_text`, `desktop_click_text`, and `desktop_wait_text` run locally with **zero vision token cost** (with 2.5×–3.0× high-contrast / 2×2 tiled retry on miss); for textless toolbar icons (▶/■/`+`), `cua.find_icon` / `cua.click_icon` / `cua.crop_template` run ZNCC template matching with auto `cv2 → numpy → pure Pillow` fallback (~28 ms on 400×100 ROI with zero extra dependencies).
+2. **DeepSeek-Style Persistent Code Execution (`desktop_run_code`) + `v0.5.0` Reliability & Speed Primitives**
    - Injects a persistent `cua` Python runtime supporting loops, conditionals, state waits, and multi-app switching — **compressing 20 LLM round-trips into 1 call** while projecting only selected text or ROI crops back via `inspect()`.
+   - **Strict Focus, Safe Close & Zero-OCR Modal Guard (`v0.5.0`)**: `cua.focus(..., strict=True)` verifies real `GetForegroundWindow() == hwnd` (auto-retries via `AttachThreadInput`, reports `covered_by_title`), `cua.close_window()` sends safe `WM_CLOSE` with `IsWindow` polling, and `cua.handle_modal()` probes dialogs via pure Win32 in **~1.4 ms (0 OCR / 0 screenshots when no modal exists)**.
+   - **~20 ms Fast Capture, Local Region Waits & Relative Mouse (`v0.5.0`)**: `cua.observe(include_uia=False, include_ocr="never")` captures 1920×1040 in **~20.6 ms** (~30 ms with `.jpg` export); `cua.wait_region_change()` / `cua.wait_region_settle()` replace blind `sleep()` without taskbar interference; `cua.mouse_move_rel(dx, dy)` unlocks mouse-locked 3D viewports, CAD orbit, games, and RDP via pure Win32 `MOUSEEVENTF_MOVE`.
    - Automatically releases all held mouse buttons and modifier keys in reverse order on error, plus a hardware kill-switch (top-left corner / `Pause` / `Ctrl+Alt+Shift+Q`) for instant human takeover.
 3. **Rock-Solid CJK & Unicode Input**: `SendInput(KEYEVENTF_UNICODE)` plus lossless clipboard-snapshot paste handles long file paths and Chinese/Japanese/accented parameters cleanly.
 4. **Strict Separation: Pure Control by Default, Recording Strictly Opt-In**
@@ -59,6 +61,8 @@ Measured on a full 3-act workflow across **GeoScene Pro 6.1** (complex WPF UI) +
 
 | Stage / Operation | Pure-GUI Time | Notes |
 |---|---:|---|
+| Fast `observe()` (`include_uia=False, include_ocr="never"`) | **~20.6 ms** (mem) / **~30.1 ms** (`.jpg`) | Persistent `mss` + lazy encode (`1920×1040`); `handle_modal()` **~1.4 ms** (0 OCR) |
+| Pure-Pillow icon match (`400×100` ROI, `28×28` icon) | **~28.0 ms** | Zero OpenCV/NumPy dependency; `compute_frame_mad` **~0.32 ms** |
 | Single UIA lookup / WinRT OCR localization | **~50 – 350 ms** | Local ROI crop, zero full-screen image tokens |
 | Act 1: Drawing 4 pipes & snapping 5 valves over imagery | **80.5 s** | Includes snapping pauses & human-paced cursor |
 | Act 2: 9 Geoprocessing tools + public Web Layer publish | **~4 – 6 min** | 3× faster using single-step `clear_first=True` input |
@@ -145,7 +149,7 @@ python -m unittest discover -s tests -v
 windows-computer-use/
 ├── src/win_cu/               # Core engine (Win32 DPI / UIA / WinRT OCR / persistent REPL / opt-in demo recorder)
 ├── plugin/                   # Antigravity / MCP plugin manifest, rules, and skill definition
-├── tests/                    # 11 core unit tests
+├── tests/                    # 23 core unit tests
 ├── benchmarks/               # GeoScene Pro 3D white-model benchmark & callout preview images
 ├── docs/assets/              # Sanitized showcase screenshots
 ├── examples/

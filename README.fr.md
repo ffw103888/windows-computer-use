@@ -14,8 +14,8 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-16%20Passed-22C55E)](tests/test_core.py)
-[![Release](https://img.shields.io/badge/Release-v0.4.0-6366F1)](pyproject.toml)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-23%20Passed-22C55E)](tests/test_core.py)
+[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](pyproject.toml)
 
 ---
 
@@ -42,9 +42,11 @@ De nombreuses approches Computer Use envoient une capture plein écran au LLM à
 1. **Ancrage hybride sémantique + visuel (sans devinette aveugle de pixels)**
    - **Per-Monitor DPI Aware V2 + anti-dérive des infobulles + espaces de coordonnées explicites (`v0.4.0`)** : supprime les décalages DPI 125 %/150 %, l'offset d'ombre de 7 px et la dérive causée par les infobulles au survol ; propose `space="window"|"desktop"|"px"`, `click_px`/`drag_px` ainsi que `screen_center` et `window_norm_center` sur chaque `TextMatch`.
    - **UI Automation accéléré par cache et adaptatif (`UIAutomationCore.dll`)** : élague les sous-arbres WPF/Electron, capture menus contextuels/popups et **ignore automatiquement les fenêtres GPU sans UIA** après 2 détections nulles (gain de 100–300 ms/étape sur UE/Blender/Unity sans aucun nom codé en dur) tout en conservant les boîtes de dialogue système.
-   - **OCR WinRT natif + relance haute résolution en tuiles pour interfaces sombres (`v0.4.0`)** : `desktop_find_text`, `desktop_click_text` et `desktop_wait_text` fonctionnent localement avec **zéro token image** ; en cas d'échec initial, bascule automatiquement sur un OCR 2,5×–3,0× à fort contraste / tuiles 2×2 pour récupérer les petits textes 11 px et boutons saturés.
-2. **Exécution Python persistante façon DeepSeek (`desktop_run_code`)**
+   - **OCR WinRT natif + relance en tuiles (`v0.4.0`) + détection d'icônes sans OpenCV (`v0.5.0`)** : `desktop_find_text`, `desktop_click_text` et `desktop_wait_text` fonctionnent localement avec **zéro token image** (relance 2,5×–3,0× à fort contraste en cas d'échec) ; pour les boutons icônes sans texte (▶/■/`+`), `cua.find_icon` / `cua.click_icon` / `cua.crop_template` exécutent une corrélation ZNCC avec repli automatique `cv2 → numpy → Pillow pur` (~28 ms sur une ROI 400×100, zéro dépendance supplémentaire).
+2. **Exécution Python persistante façon DeepSeek (`desktop_run_code`) + primitives `v0.5.0` de fiabilité & vitesse**
    - Expose l'objet `cua` dans un REPL Python persistant (boucles, conditions, attentes d'état, bascule multi-applications), **réduisant 20 allers-retours LLM à 1 seul appel** tout en ne renvoyant via `inspect()` que les textes ou recadrages ROI utiles.
+   - **Focus vérifié, fermeture sûre & garde modale zéro-OCR (`v0.5.0`)** : `cua.focus(..., strict=True)` vérifie réellement `GetForegroundWindow() == hwnd` (relance `AttachThreadInput` et signale `covered_by_title`), `cua.close_window()` envoie `WM_CLOSE` avec suivi `IsWindow`, et `cua.handle_modal()` sonde les boîtes modales via Win32 pur en **~1,4 ms (0 OCR / 0 capture sans modale)**.
+   - **Capture rapide ~20 ms, attentes de zone locale & souris relative Win32 (`v0.5.0`)** : `cua.observe(include_uia=False, include_ocr="never")` capture 1920×1040 en **~20,6 ms** (~30,1 ms avec export `.jpg`) ; `cua.wait_region_change()` / `cua.wait_region_settle()` remplacent les `sleep()` aveugles sans bruit de barre des tâches ; `cua.mouse_move_rel(dx, dy)` pilote les vues 3D, jeux, CAO et bureaux distants via Win32 `MOUSEEVENTF_MOVE`.
    - Relâche automatiquement en ordre inverse les touches et boutons maintenus en cas d'erreur, avec arrêt d'urgence physique (coin supérieur gauche / `Pause` / `Ctrl+Alt+Shift+Q`).
 3. **Saisie Unicode & multilingue fiable** : `SendInput(KEYEVENTF_UNICODE)` + collage par instantané du presse-papiers pour les longs chemins et paramètres accentués ou CJK.
 4. **Séparation stricte : contrôle pur par défaut, enregistrement entièrement optionnel**
@@ -59,6 +61,8 @@ Mesuré sur un scénario complet en 3 actes combinant **GeoScene Pro 6.1** (inte
 
 | Étape / Opération | Durée pure GUI | Remarques |
 |---|---:|---|
+| `observe()` rapide (`include_uia=False, include_ocr="never"`) | **~20,6 ms** (mém.) / **~30,1 ms** (`.jpg`) | `mss` persistant + encodage paresseux (`1920×1040`) ; `handle_modal()` **~1,4 ms** (0 OCR) |
+| Détection d'icône Pillow pur (ROI `400×100`, icône `28×28`) | **~28,0 ms** | Zéro dépendance OpenCV/NumPy ; `compute_frame_mad` **~0,32 ms** |
 | Recherche UIA unique / localisation WinRT OCR | **~50 – 350 ms** | Recadrage ROI local, zéro token plein écran |
 | Acte 1 : Tracé de 4 conduites + 5 vannes sur imagerie | **80,5 s** | Pauses d'accrochage et curseur humanisé inclus |
 | Acte 2 : 9 outils de géotraitement + publication Web publique | **~4 – 6 min** | 3× plus rapide avec saisie directe `clear_first=True` |
@@ -145,7 +149,7 @@ python -m unittest discover -s tests -v
 windows-computer-use/
 ├── src/win_cu/               # Moteur principal (Win32 DPI / UIA / WinRT OCR / REPL persistant / enregistreur optionnel)
 ├── plugin/                   # Manifeste plugin Antigravity / MCP, règles et Skill
-├── tests/                    # 11 tests unitaires essentiels
+├── tests/                    # 23 tests unitaires essentiels
 ├── benchmarks/               # Captures de benchmark 3D GeoScene Pro & aperçus d'annotation
 ├── docs/assets/              # Captures vitrine anonymisées
 ├── examples/

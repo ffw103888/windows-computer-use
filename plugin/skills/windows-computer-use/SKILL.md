@@ -14,8 +14,15 @@ description: >-
 ## 1. Core Loop: Programmatic (`desktop_run_code`) + Semantic (`*_text`) + Visual (`observe`)
 
 0. **Programmatic Execution (`desktop_run_code` + `desktop_reset` — Fastest for Multi-Step Flows!)**:
-   - Call `desktop_run_code(get_api_reference=True)` once to inspect the pre-loaded `cua` Python API (`cua.focus`, `cua.click_text`, `cua.type`, `cua.wait_text`, `cua.observe`, `cua.demo`, etc.).
+   - Call `desktop_run_code(get_api_reference=True)` once to inspect the pre-loaded `cua` Python API (`cua.focus`, `cua.close_window`, `cua.handle_modal`, `cua.click_text`, `cua.find_icon`/`cua.click_icon`, `cua.wait_region_change`/`cua.wait_region_settle`, `cua.mouse_move_rel`, `cua.observe`, `cua.demo`, etc.).
    - Write short persistent Python scripts combining loops, `if/else`, UIA/OCR filtering, and waits in **1 single round-trip** instead of 10–20 LLM turns. Variables survive across calls; call `inspect(val)` ONLY for the specific text/screenshot you want sent into LLM context.
+   - **v0.5 Reliability & Speed Primitives inside `cua`**:
+     - **Strict Focus & Safe Close**: `cua.focus(..., strict=True)` verifies real `GetForegroundWindow() == hwnd` (auto-retries via `AttachThreadInput` and populates `covered_by_title` when covered); use `cua.close_window(...)` (`WM_CLOSE` + `IsWindow` polling) instead of guessing `Ctrl+F4`/`Alt+F4`.
+     - **Zero-Cost Modal Guard**: Call `cua.handle_modal()` after risky clicks — `< 2ms` pure Win32 check with **0 OCR / 0 screenshots** when no modal exists.
+     - **Ultra-Fast Capture (`< 40ms`)**: Call `cua.observe(include_uia=False, include_ocr="never", draw_grid=False)` for high-frequency polling or mid-action frame capture (use `save_clean_to="*.jpg"` for ~30ms disk capture).
+     - **Local Region Waits**: Prefer `cua.wait_region_change(region)` and `cua.wait_region_settle(region)` over `cua.sleep(...)` — immune to taskbar clocks and unrelated background motion.
+     - **Textless Icon Buttons**: Use `cua.crop_template(region, save_to)` + `cua.find_icon(...)` / `cua.click_icon(...)` (pure Pillow ZNCC fallback with zero OpenCV dependency) for ▶/■/`+`/toolbar icons.
+     - **Relative Mouse**: Use `cua.mouse_move_rel(dx, dy, steps=..., duration_ms=...)` for mouse-locked 3D viewports, CAD orbit, games, or RDP relative pointers.
    - Any held key/mouse button (`cua.toggle_key` / `cua.toggle_mouse`) is tracked and automatically released in reverse order on error or `desktop_reset()`.
 
 0.5. **Human-Like Demo, Multi-App Screen Recording & MiMo Voice-Clone Narration (`desktop_demo` / `cua.demo` — v3.1)**:

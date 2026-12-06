@@ -14,8 +14,8 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-16%20Passed-22C55E)](tests/test_core.py)
-[![Release](https://img.shields.io/badge/Release-v0.4.0-6366F1)](pyproject.toml)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-23%20Passed-22C55E)](tests/test_core.py)
+[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](pyproject.toml)
 
 ---
 
@@ -42,9 +42,11 @@
 1. **视觉 + 语义双定位（绝不盲猜像素）**
    - **Per-Monitor DPI Aware V2 + 防悬浮 Tooltip 漂移 + 无状态坐标空间（`v0.4.0`）**：根治 Windows 125% / 150% 缩放偏移、7px 窗口阴影错位及悬停 Tooltip 撑大截图区引发的坐标漂移；提供显式 `space="window"|"desktop"|"px"` 与 `click_px`/`drag_px` 绝对像素接口，所有 `TextMatch` 同时携带 `screen_center` 与 `window_norm_center`。
    - **缓存加速 + 自适应零 UIA 探测（`UIAutomationCore.dll`）**：自动剪枝 WPF / Electron 冗余节点、穿透同进程弹窗与右键菜单；对连续 2 次全窗返回 0 元素的自绘 GPU 窗口（如 UE / Blender / Unity）**自动学习跳过主窗 UIA**（单步省 100–300 ms，零软件名硬编码），同时保留原生文件对话框扫描。
-   - **原生 WinRT 中文 OCR + 深色小字高对比放大兜底（`v0.4.0`）**：`desktop_find_text` / `desktop_click_text` / `desktop_wait_text` 本地找字点击**零图像 Token 消耗**；首次未命中时自动触发 2.5×–3.0× 高对比度/2×2 分块放大重扫，稳定救回深色界面 11px 小字与高饱和彩底白字按钮。
-2. **DeepSeek 风格持久化代码执行（`desktop_run_code`）**
+   - **原生 WinRT 中文 OCR + 深色放大兜底（`v0.4.0`）+ 零 OpenCV 图标模板匹配（`v0.5.0`）**：`desktop_find_text` / `desktop_click_text` / `desktop_wait_text` 本地找字点击**零图像 Token 消耗**（未命中自动 2.5×–3.0× 高对比/分块重扫）；针对无文字纯图标按钮（▶/■/`+`/工具栏图标），`cua.find_icon` / `cua.click_icon` / `cua.crop_template` 支持 `cv2 → numpy → 纯 Pillow` 自动降级 ZNCC 匹配（`400×100` ROI 约 28 ms，零新增依赖）。
+2. **DeepSeek 风格持久化代码执行（`desktop_run_code`）+ `v0.5.0` 通用稳健与极速原语**
    - 把 `cua` 对象注入持久 Python REPL，支持循环、条件判断、状态等待、多软件切换，**把原本 20 轮 LLM 往返压缩成 1 轮调用**；配合 `inspect()` 按需投影少量关键文本/ROI 截图，彻底告别上下文爆炸。
+   - **焦点强校验 + 安全关窗 + 零 OCR 弹窗防护（`v0.5.0`）**：`cua.focus(..., strict=True)` 强制校验真实前台句柄并自动 `AttachThreadInput` 重试（被遮挡时回报 `covered_by_title`）；`cua.close_window()` 通过 `WM_CLOSE` 安全关窗；`cua.handle_modal()` 无弹窗时纯 Win32 探测仅 **~1.4 ms（0 OCR / 0 截图）**。
+   - **`~20 ms` 极速抓屏 + 局部区域等待 + 纯 Win32 相对鼠标（`v0.5.0`）**：`cua.observe(include_uia=False, include_ocr="never")` 1920×1040 实测仅 **~20.6 ms**（带 `.jpg` 落盘 ~30.1 ms）；`cua.wait_region_change()` / `cua.wait_region_settle()` 全面替代 `sleep()` 且不受任务栏跳动干扰；`cua.mouse_move_rel(dx, dy)` 以纯 Win32 `MOUSEEVENTF_MOVE` 支持 3D 视口旋转、CAD 轨道、游戏与远程桌面相对指针。
    - 报错时自动逆序释放按住的键鼠状态，并内置物理 Kill-Switch（鼠标甩左上角 / `Pause` / `Ctrl+Alt+Shift+Q`）随时人工接管。
 3. **完整中文 & Unicode 输入**：`SendInput(KEYEVENTF_UNICODE)` + 剪贴板快照无损粘贴，长路径与中文参数稳定落盘不乱码。
 4. **严格分层：默认纯粹控电脑，出片能力按需开关**
@@ -59,6 +61,8 @@
 
 | 场景 / 阶段 | 纯 GUI 实测时长 | 说明 |
 |---|---:|---|
+| 极速抓屏 `observe(include_uia=False, include_ocr="never")` | **~20.6 ms**（内存）/ **~30.1 ms**（`.jpg`） | 线程复用 `mss` + 惰性编码（`1920×1040`）；无弹窗 `handle_modal()` 仅 **~1.4 ms** |
+| 纯 Pillow 图标模板匹配（`400×100` ROI，`28×28` 图标） | **~28.0 ms** | 零 OpenCV / NumPy 依赖；局部帧差 `compute_frame_mad` 仅 **~0.32 ms** |
 | 单次 UIA 语义检索 / WinRT 中文 OCR 定位 | **~50 – 350 ms** | 局部 ROI 裁剪，零整屏大图 Token |
 | Act 1：GeoScene Pro 沿卫星路网绘制 4 管线 + 5 阀门 | **80.5 秒** | 含自动捕捉停顿与拟人化移动 |
 | Act 2：9 个地理处理工具 + 共享发布（纯 GUI 点击） | **约 4 – 6 分钟** | 采用 `clear_first=True` 一步填参后提速约 3 倍 |
@@ -145,7 +149,7 @@ python -m unittest discover -s tests -v
 windows-computer-use/
 ├── src/win_cu/               # 核心引擎（Win32 DPI / UIA / WinRT OCR / 持久代码执行 / 可选 Demo 录制）
 ├── plugin/                   # Antigravity / MCP 插件清单、规则与 Skill 定义
-├── tests/                    # 11 项核心单元测试
+├── tests/                    # 23 项核心单元测试
 ├── benchmarks/               # GeoScene Pro 3D 白模基准测试截图与标注预览
 ├── docs/assets/              # README 展示截图（已脱敏）
 ├── examples/

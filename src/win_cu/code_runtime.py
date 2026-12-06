@@ -17,7 +17,7 @@ from PIL import Image
 
 from . import input_driver, vision
 from .engine import DesktopEngine
-from .models import Observation, Rect, TextMatch, WindowInfo
+from .models import IconMatch, Observation, Rect, TextMatch, WindowInfo
 
 
 @dataclass
@@ -160,11 +160,52 @@ class CuaFacade:
         title: str | None = None,
         hwnd: int | None = None,
         action: str = "focus",
+        strict: bool = False,
     ) -> WindowInfo | None:
         _ok, win, _msg = self._engine.manage_window(
-            action=action, hwnd=hwnd, title_contains=title, process_name=process
+            action=action,
+            hwnd=hwnd,
+            title_contains=title,
+            process_name=process,
+            strict=strict,
         )
         return win
+
+    def close_window(
+        self,
+        title: str | None = None,
+        process: str | None = None,
+        hwnd: int | None = None,
+        timeout_s: float = 3.0,
+    ) -> bool:
+        """Safely send WM_CLOSE to a window and wait for dismissal (False if save prompt blocks it)."""
+        return self._engine.close_window(
+            title_contains=title,
+            process_name=process,
+            hwnd=hwnd,
+            timeout_s=timeout_s,
+        )
+
+    def handle_modal(
+        self,
+        buttons: tuple[str, ...] | list[str] = ("确认", "确定", "OK", "是", "继续"),
+        process: str | None = None,
+        title: str | None = None,
+        hwnd: int | None = None,
+        timeout_s: float = 0.5,
+        wait_appear: bool = False,
+        fuzzy: bool = True,
+    ) -> str | None:
+        """Zero-OCR Win32 modal probe; clicks first matching button if a dialog exists, else returns None (<2ms)."""
+        return self._engine.handle_modal(
+            buttons=buttons,
+            process_name=process,
+            title_contains=title,
+            hwnd=hwnd,
+            timeout_s=timeout_s,
+            wait_appear=wait_appear,
+            fuzzy=fuzzy,
+        )
 
     def observe(
         self,
@@ -428,6 +469,117 @@ class CuaFacade:
     def release_held(self) -> list[str]:
         return input_driver.release_all_held_inputs()
 
+    def mouse_move_rel(
+        self,
+        dx: int,
+        dy: int,
+        steps: int = 1,
+        duration_ms: int = 0,
+    ) -> None:
+        """Send pure relative Win32 mouse deltas (for mouse-locked 3D viewports, games, CAD, RDP)."""
+        self._engine.mouse_move_rel(dx=dx, dy=dy, steps=steps, duration_ms=duration_ms)
+
+    def wait_region_change(
+        self,
+        region: list[float] | tuple[float, ...],
+        space: str = "window",
+        min_diff: float = 0.02,
+        timeout_s: float = 10.0,
+        poll_ms: int = 80,
+    ) -> bool:
+        """Wait until a local region changes from its baseline (normalized MAD >= min_diff)."""
+        return self._engine.wait_region_change(
+            region=region,
+            space=space,
+            min_diff=min_diff,
+            timeout_s=timeout_s,
+            poll_ms=poll_ms,
+        )
+
+    def wait_region_settle(
+        self,
+        region: list[float] | tuple[float, ...],
+        space: str = "window",
+        stable_ms: int = 350,
+        max_diff: float = 0.005,
+        timeout_s: float = 10.0,
+        poll_ms: int = 80,
+    ) -> bool:
+        """Wait until a local region stops changing (frame MAD < max_diff for stable_ms)."""
+        return self._engine.wait_region_settle(
+            region=region,
+            space=space,
+            stable_ms=stable_ms,
+            max_diff=max_diff,
+            timeout_s=timeout_s,
+            poll_ms=poll_ms,
+        )
+
+    def crop_template(
+        self,
+        region: list[float] | tuple[float, ...],
+        save_to: str,
+        space: str = "window",
+    ) -> str:
+        """Crop a screen/window region and save it as an icon template image."""
+        return self._engine.crop_template(region=region, save_to=save_to, space=space)
+
+    def find_icon(
+        self,
+        template_path: str,
+        region: list[float] | tuple[float, ...] | None = None,
+        space: str = "window",
+        threshold: float = 0.88,
+        scales: tuple[float, ...] | list[float] = (1.0,),
+        backend: str = "auto",
+    ) -> list[IconMatch]:
+        """Locate textless icon buttons via lightweight template matching (cv2 -> numpy -> pure Pillow)."""
+        return self._engine.find_icon(
+            template_path=template_path,
+            region=region,
+            space=space,
+            threshold=threshold,
+            scales=scales,
+            backend=backend,
+        )
+
+    def click_icon(
+        self,
+        template_path: str,
+        occurrence: int = 1,
+        region: list[float] | tuple[float, ...] | None = None,
+        space: str = "window",
+        threshold: float = 0.88,
+        scales: tuple[float, ...] | list[float] = (1.0,),
+        button: str = "left",
+        clicks: int = 1,
+        offset_x: int = 0,
+        offset_y: int = 0,
+        modifiers: list[str] | None = None,
+        hover_only: bool = False,
+        hold_ms: int = 0,
+        note: str | None = None,
+        backend: str = "auto",
+    ) -> IconMatch:
+        """Find and click a textless icon button, returning the matched IconMatch."""
+        return self._engine.click_icon(
+            template_path=template_path,
+            occurrence=occurrence,
+            region=region,
+            space=space,
+            threshold=threshold,
+            scales=scales,
+            button=button,
+            clicks=clicks,
+            offset_x=offset_x,
+            offset_y=offset_y,
+            modifiers=modifiers,
+            hover_only=hover_only,
+            hold_ms=hold_ms,
+            note=note,
+            backend=backend,
+        )
+
     def wait_text(
         self,
         query: str,
@@ -541,6 +693,8 @@ class PersistentCodeRuntime:
         def _inspect(*values: Any) -> None:
             for val in values:
                 if isinstance(val, Observation):
+                    if not val.unchanged and val.annotated_image_bytes is None and len(inspected_images) < max_images:
+                        self._engine.ensure_observation_bytes(val)
                     inspected_texts.append(self._engine.format_observation_text(val))
                     if val.annotated_image_bytes and len(inspected_images) < max_images:
                         mime = "image/png" if val.image_format == "png" else "image/jpeg"
@@ -556,7 +710,9 @@ class PersistentCodeRuntime:
                             )
                         data, fmt = vision.encode_image(img.convert("RGB"), fmt="jpeg", quality=82)
                         inspected_images.append((data, f"image/{fmt}"))
-                elif isinstance(val, list) and val and isinstance(val[0], TextMatch):
+                elif isinstance(val, IconMatch):
+                    inspected_texts.append(val.compact_line(1))
+                elif isinstance(val, list) and val and isinstance(val[0], (TextMatch, IconMatch)):
                     inspected_texts.append(
                         "\n".join(m.compact_line(i) for i, m in enumerate(val[:30], start=1))
                     )
@@ -606,24 +762,37 @@ class PersistentCodeRuntime:
             )
 
 
-API_REFERENCE_DOC = """# windows-computer-use v0.4 `cua` Python API Reference (`desktop_run_code`)
+API_REFERENCE_DOC = """# windows-computer-use v0.5 `cua` Python API Reference (`desktop_run_code`)
 
 Persistent Python session: variables and `cua` stay alive across calls.
-Use `inspect(*values)` to show ONLY selected text, `Observation`, `TextMatch` lists, or `PIL.Image` to the LLM (keeps context tiny!).
+Use `inspect(*values)` to show ONLY selected text, `Observation`, `TextMatch`/`IconMatch` lists, or `PIL.Image` to the LLM (keeps context tiny!).
 
-## Coordinate Spaces (`space` parameter — v0.4)
-- `space="last"` (default): 0..1000 relative to the latest `observe()` capture rect (non-interactive tooltips no longer shift `capture_rect`).
-- `space="window"`: 0..1000 relative to the active target window's clean base rect (NEVER polluted by prior `region=` ROI zooms or tooltips).
+## Coordinate Spaces (`space` parameter — v0.4+)
+- `space="last"` (default for click/drag/type/scroll): 0..1000 relative to the latest `observe()` capture rect (hover tooltips never shift `capture_rect`).
+- `space="window"` (default for `wait_region_*`, `find_icon`, `click_icon`, `crop_template`): 0..1000 relative to the active target window's clean base rect (immune to ROI zooms/tooltips).
 - `space="desktop"`: 0..1000 relative to the primary monitor rect.
 - `space="px"`: raw physical screen pixels (or use `click_px` / `drag_px` / `type_px` / `scroll_px` directly!).
-- Every `TextMatch` returned by `find_text` carries `.screen_center` (`(px, py)`), `.window_norm_center` (`(wx, wy)`), and `.norm_center`.
+- Both `TextMatch` and `IconMatch` expose `.score`, `.rect`, `.bbox_px`, `.screen_center`, `.window_norm_center`, and `.norm_center`.
 
-## Core Methods on `cua`
+## Window Focus, Closing & Zero-Cost Modal Handling (v0.5)
 - `cua.windows(process=None, title=None) -> list[WindowInfo]`
-- `cua.focus(process=None, title=None, hwnd=None, action="focus"|"maximize"|"restore") -> WindowInfo | None`
-- `cua.observe(region=None, scope="window", include_uia=True, include_ocr="auto", draw_grid=False, save_clean_to=None) -> Observation`
-  (Adaptive zero-UIA probing automatically skips main HWNDs proven to expose 0 UIA elements after 2 probes while still scanning popups/dialogs.)
-- `cua.find_text(query, region=None, process=None, fuzzy=True) -> list[TextMatch]`  (supports '|' OR queries + automatic high-contrast upscaled/tiled OCR retry on miss)
+- `cua.focus(process=None, title=None, hwnd=None, action="focus"|"maximize"|"restore"|"minimize"|"close", strict=False) -> WindowInfo | None`
+  - Verifies real `GetForegroundWindow() == target.hwnd` (auto-retries via `AttachThreadInput` + `SetWindowPos(HWND_TOP)`).
+  - If still covered by another window, `win.is_foreground` is `False` with `win.covered_by_title` / `win.covered_by_hwnd` populated (raises `RuntimeError` when `strict=True`).
+- `cua.close_window(title=None, process=None, hwnd=None, timeout_s=3.0) -> bool`  (sends Win32 `WM_CLOSE` and polls `IsWindow`; returns `False` if a save dialog blocks close)
+- `cua.handle_modal(buttons=("确认", "确定", "OK", "是", "继续"), process=None, title=None, hwnd=None, timeout_s=0.5, wait_appear=False, fuzzy=True) -> str | None`
+  - `< 2ms` Win32 probe (`GetLastActivePopup` / `GW_OWNER` / `#32770` / disabled owner): **0 OCR and 0 screenshots when no modal exists**.
+
+## Fast Capture & Semantic / Icon Grounding
+- `cua.observe(region=None, scope="window", include_uia=True, include_ocr="auto"|"never", draw_grid=False, save_clean_to=None) -> Observation`
+  - **Ultra-fast path (`< 40ms`)**: pass `include_uia=False, include_ocr="never", draw_grid=False` to reuse cached HWND + persistent `mss` and skip SoM/encoding (lazily encoded only if passed to `inspect(obs)`; `save_clean_to` uses fast extension-aware encoding).
+  - Adaptive zero-UIA probing automatically skips main HWNDs proven to expose 0 UIA elements after 2 probes while still scanning popups/dialogs.
+- `cua.find_text(query, region=None, process=None, fuzzy=True) -> list[TextMatch]`  (supports '|' OR queries + high-contrast upscaled/tiled OCR retry)
+- `cua.find_icon(template_path, region=None, space="window", threshold=0.88, scales=(1.0,)) -> list[IconMatch]`  (textless icon ZNCC matching: auto `cv2` -> `numpy` -> pure Pillow coarse-to-fine)
+- `cua.click_icon(template_path, occurrence=1, region=None, space="window", threshold=0.88, scales=(1.0,), button="left", clicks=1, offset_x=0, offset_y=0, note=None) -> IconMatch`
+- `cua.crop_template(region, save_to, space="window") -> str`  (capture a toolbar/button icon crop for reuse with `find_icon` / `click_icon`)
+
+## Actions, Relative Mouse & Local Region Waits
 - `cua.click(element_id=None, x=None, y=None, space="last"|"window"|"desktop"|"px", button="left", clicks=1, modifiers=None, hover_only=False, hold_ms=0, note=None)`
 - `cua.click_px(x, y, button="left", clicks=1, modifiers=None, hover_only=False, hold_ms=0, note=None)`
 - `cua.click_text(query, occurrence=1, region=None, process=None, button="left", clicks=1, offset_x=0, offset_y=0, hold_ms=0, fuzzy=True, note=None)`
@@ -631,7 +800,10 @@ Use `inspect(*values)` to show ONLY selected text, `Observation`, `TextMatch` li
 - `cua.hotkey(keys, note=None)`  (auto-switches IME to English; e.g. 'ctrl+s', 'f2', 'enter')
 - `cua.drag(from_x, from_y, to_x, to_y, space="last", button="left", duration_ms=400, modifiers=None, note=None)` / `cua.drag_px(from_x, from_y, to_x, to_y, ...)`
 - `cua.scroll(delta_y=0, delta_x=0, x=None, y=None, space="last")` / `cua.scroll_px(delta_y=0, x=None, y=None, delta_x=0)`
+- `cua.mouse_move_rel(dx, dy, steps=1, duration_ms=0) -> None`  (pure Win32 `MOUSEEVENTF_MOVE` relative deltas for mouse-locked 3D viewports, games, CAD orbit, RDP)
 - `cua.toggle_mouse(button, "down"|"up")` / `cua.toggle_key(key, "down"|"up")` / `cua.release_held()`
+- `cua.wait_region_change(region, space="window", min_diff=0.02, timeout_s=10.0, poll_ms=80) -> bool`  (local ROI change detection, immune to taskbar/background motion)
+- `cua.wait_region_settle(region, space="window", stable_ms=350, max_diff=0.005, timeout_s=10.0, poll_ms=80) -> bool`  (local ROI settle wait; prefer over `cua.sleep()`)
 - `cua.wait_text(query, region=None, process=None, wait_until="appear"|"disappear", timeout_s=30.0, fuzzy=False)`
 - `cua.wait_stable(timeout_s=10.0)` / `cua.sleep(seconds)` / `cua.clipboard("get"|"set", text=None)`
 

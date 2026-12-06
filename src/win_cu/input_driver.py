@@ -393,6 +393,36 @@ def move_mouse(px: int, py: int, smooth_ms: int = 0) -> None:
             check_safety_guard()
 
 
+def move_mouse_relative(
+    dx: int,
+    dy: int,
+    steps: int = 1,
+    duration_ms: int = 0,
+) -> None:
+    """Send pure relative mouse motion via Win32 SendInput (MOUSEEVENTF_MOVE without ABSOLUTE)."""
+    win32_api.enable_dpi_awareness()
+    check_safety_guard(corner_failsafe=False)
+    total_dx, total_dy = int(dx), int(dy)
+    if total_dx == 0 and total_dy == 0:
+        return
+    n = max(1, int(steps))
+    step_delay = (max(0, int(duration_ms)) / 1000.0) / n if (n > 1 and duration_ms > 0) else 0.0
+    acc_x = 0
+    acc_y = 0
+    for i in range(1, n + 1):
+        next_x = int(round(total_dx * i / n))
+        next_y = int(round(total_dy * i / n))
+        step_dx = next_x - acc_x
+        step_dy = next_y - acc_y
+        acc_x, acc_y = next_x, next_y
+        if step_dx != 0 or step_dy != 0:
+            _send_inputs([_mouse_input(MOUSEEVENTF_MOVE, step_dx, step_dy)])
+        if step_delay > 0.0 and i < n:
+            time.sleep(step_delay)
+        if i % 8 == 0:
+            check_safety_guard(corner_failsafe=False)
+
+
 def move_mouse_human(
     px: int,
     py: int,

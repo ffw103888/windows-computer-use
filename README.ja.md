@@ -14,8 +14,8 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-16%20Passed-22C55E)](tests/test_core.py)
-[![Release](https://img.shields.io/badge/Release-v0.4.0-6366F1)](pyproject.toml)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-23%20Passed-22C55E)](tests/test_core.py)
+[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](pyproject.toml)
 
 ---
 
@@ -42,9 +42,11 @@
 1. **セマンティック × ビジュアルのハイブリッド位置特定（盲目的な座標推測を排除）**
    - **Per-Monitor DPI Aware V2 ＋ ツールチップ座標ズレ防止 ＋ ステートレス座標空間（`v0.4.0`）**：125% / 150% スケーリングズレ、7px 影オフセット、ホバーツールチップによる意図しない座標シフトを根絶。明示的な `space="window"|"desktop"|"px"`、`click_px`/`drag_px`、および全 `TextMatch` への `screen_center` / `window_norm_center` を提供。
    - **キャッシュ高速化 ＋ 適応型ゼロ UIA スキップ（`UIAutomationCore.dll`）**：WPF / Electron の冗長ノードを枝刈りし、ポップアップやコンテキストメニューを捕捉。2 回連続で UIA=0 だった自前 GPU ウィンドウ（UE / Blender / Unity 等）はアプリ名をハードコードせず**自動学習でスキップ**（1 ステップ 100–300 ms 短縮）しつつ、OS 標準ダイアログは通常通り検出。
-   - **ネイティブ WinRT OCR ＋ ダーク UI 高コントラスト拡大リトライ（`v0.4.0`）**：`desktop_find_text` / `desktop_click_text` / `desktop_wait_text` が **画像トークン消費ゼロ** で動作。未検出時のみ 2.5×–3.0× の高コントラスト／2×2 タイル拡大 OCR を自動実行し、11px 暗色文字や高彩度ボタンを救出。
-2. **DeepSeek スタイルの永続 Python 実行環境（`desktop_run_code`）**
+   - **ネイティブ WinRT OCR ＋ 高コントラスト拡大リトライ（`v0.4.0`）＋ OpenCV 不要のアイコン一致（`v0.5.0`）**：`desktop_find_text` / `desktop_click_text` / `desktop_wait_text` が **画像トークン消費ゼロ** で動作（未検出時は 2.5×–3.0× 拡大・2×2 タイル OCR で救出）。文字なしアイコンボタン（▶/■/`+` 等）も `cua.find_icon` / `cua.click_icon` / `cua.crop_template` により `cv2 → numpy → 純 Pillow` 自動フォールバックで ZNCC 検出（`400×100` ROI 約 28 ms、追加依存ゼロ）。
+2. **DeepSeek スタイルの永続 Python 実行環境（`desktop_run_code`）＋ `v0.5.0` 高信頼・超高速プリミティブ**
    - `cua` オブジェクトを永続 REPL に常駐させ、ループ・条件分岐・画面安定待機・アプリ切替を **従来の 20 往復から 1 回のツール呼び出しに圧縮**。`inspect()` で必要なテキストや ROI 切り出し画像だけを選択的に返却し、コンテキスト爆発を防ぎます。
+   - **厳格フォーカス検証・安全クローズ・ゼロ OCR モーダル検出（`v0.5.0`）**：`cua.focus(..., strict=True)` が実前景 `GetForegroundWindow() == hwnd` を検証（失敗時は `AttachThreadInput` で再試行し `covered_by_title` を報告）。`cua.close_window()` で安全に `WM_CLOSE` を送信し、`cua.handle_modal()` はポップアップ不在時に **約 1.4 ms（OCR 0 回・スクショ 0 回）** で即時返却。
+   - **約 20 ms 超高速キャプチャ・局所領域待機・純 Win32 相対マウス（`v0.5.0`）**：`cua.observe(include_uia=False, include_ocr="never")` は 1920×1040 を **約 20.6 ms**（`.jpg` 保存込み約 30.1 ms）で取得。`cua.wait_region_change()` / `cua.wait_region_settle()` でタスクバーに干渉されない局所待機を実現し、`cua.mouse_move_rel(dx, dy)` の純 Win32 `MOUSEEVENTF_MOVE` で 3D ビューポートやゲーム・CAD・RDP の相対ポインタ操作に対応。
    - エラー時には押下中のキー・マウスボタンを自動で逆順解放。物理キルスイッチ（画面左上隅へ移動 / `Pause` / `Ctrl+Alt+Shift+Q`）でいつでも手動介入可能。
 3. **完全な日本語・中国語・Unicode 入力**：`SendInput(KEYEVENTF_UNICODE)` とクリップボード退避付き貼り付けにより、長いファイルパスやマルチバイト引数も文字化けゼロで入力。
 4. **明確なレイヤー分離：デフォルトは純粋操作、録画・出力は完全オプトイン**
@@ -59,6 +61,8 @@
 
 | ステージ / 操作 | 純 GUI 実測時間 | 備考 |
 |---|---:|---|
+| 高速 `observe()`（`include_uia=False, include_ocr="never"`） | **約 20.6 ms**（メモリ）/ **約 30.1 ms**（`.jpg`） | 永続 `mss` ＋遅延エンコード（`1920×1040`）；`handle_modal()` **約 1.4 ms**（OCR ゼロ） |
+| 純 Pillow アイコン一致（`400×100` ROI、`28×28` アイコン） | **約 28.0 ms** | OpenCV / NumPy 依存ゼロ；局所差分 `compute_frame_mad` **約 0.32 ms** |
 | 単発 UIA 探索 / WinRT OCR テキスト特定 | **約 50 – 350 ms** | 局所 ROI 切り出し、全画面画像トークン不要 |
 | Act 1：衛星画像上の管路 4 本＋バルブ 5 点作図 | **80.5 秒** | スナップ待機・擬人化カーソル移動込み |
 | Act 2：ジオプロセシング 9 ツール実行＋パブリック公開 | **約 4 – 6 分** | `clear_first=True` による 1 ステップ入力で約 3 倍高速化 |
@@ -145,7 +149,7 @@ python -m unittest discover -s tests -v
 windows-computer-use/
 ├── src/win_cu/               # コアエンジン（Win32 DPI / UIA / WinRT OCR / 永続 REPL / 任意 Demo 録画）
 ├── plugin/                   # Antigravity / MCP プラグイン設定・ルール・Skill 定義
-├── tests/                    # コアユニットテスト（11 件）
+├── tests/                    # コアユニットテスト（23 件）
 ├── benchmarks/               # GeoScene Pro 3D 白モデル検証用スクリーンショット
 ├── docs/assets/              # サニタイズ済みデモ切抜き画像
 ├── examples/

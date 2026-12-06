@@ -11,7 +11,7 @@ from PIL import Image
 
 from . import input_driver, ocr_engine, uia_scanner, vision, win32_api
 from .demo_recorder import DemoRecorder
-from .models import Observation, Rect, TextMatch, UIElement, WindowInfo
+from .models import IconMatch, Observation, Rect, TextMatch, UIElement, WindowInfo
 
 
 class DesktopEngine:
@@ -35,6 +35,7 @@ class DesktopEngine:
         self._last_raw_image: Image.Image | None = None
         self._last_elements_sig: dict[str, str] = {}
         self.target_hwnd: int | None = None
+        self._last_target_window: WindowInfo | None = None
         self._last_scope: str = "window"
         self.allowed_processes: set[str] = set()  # Empty means unrestricted
         self._shot_counter = 0
@@ -135,14 +136,23 @@ class DesktopEngine:
         y: int | None = None,
         width: int | None = None,
         height: int | None = None,
+        strict: bool = False,
     ) -> tuple[bool, WindowInfo | None, str]:
         win = self.resolve_window(
             hwnd=hwnd, title_contains=title_contains, process_name=process_name
         )
         if not win:
+            if strict:
+                raise LookupError(
+                    f"No matching window found (hwnd={hwnd}, title={title_contains!r}, process={process_name!r})."
+                )
             return False, None, "No matching window found."
 
-        act = action.lower()
+        act = action.lower().strip()
+        if act == "close":
+            closed = self.close_window(hwnd=win.hwnd)
+            return closed, win, f"Window action 'close' ({'closed' if closed else 'still open'}) -> {win.compact_line()}"
+
         if act == "move_resize":
             if None in (x, y, width, height):
                 return False, win, "move_resize requires x, y, width, height."
@@ -151,16 +161,164 @@ class DesktopEngine:
         else:
             ok = win32_api.focus_window(win.hwnd, act)
 
-        time.sleep(0.15)
+        if act != "minimize":
+            time.sleep(0.08 if ok else 0.12)
         refreshed = win32_api.get_window_info(win.hwnd) or win
+
+        fg_warn = ""
         if act in ("focus", "maximize", "restore", "move_resize"):
+            fg_hwnd = win32_api.get_foreground_hwnd()
+            is_really_fg = fg_hwnd == refreshed.hwnd
+            refreshed.is_foreground = is_really_fg
+            if is_really_fg:
+                refreshed.covered_by_hwnd = 0
+                refreshed.covered_by_title = ""
+                ok = True
+            else:
+                ok = False
+                refreshed.covered_by_hwnd = fg_hwnd
+                refreshed.covered_by_title = (
+                    win32_api.get_window_title(fg_hwnd) if fg_hwnd else ""
+                )
+                fg_warn = (
+                    f" WARNING: target window did not reach foreground; "
+                    f"covered by hwnd={refreshed.covered_by_hwnd} ({refreshed.covered_by_title!r})."
+                )
             self.target_hwnd = refreshed.hwnd
+            self._last_target_window = refreshed
+            if strict and not is_really_fg:
+                raise RuntimeError(
+                    f"Focus failed (strict=True): target hwnd={refreshed.hwnd} ({refreshed.title!r}) "
+                    f"is covered by foreground hwnd={refreshed.covered_by_hwnd} ({refreshed.covered_by_title!r})."
+                )
+
         warn = (
             " WARNING: target process is elevated (Administrator); Windows UIPI blocks input from non-elevated agents."
             if refreshed.uipi_blocked
             else ""
         )
-        return ok, refreshed, f"Window action '{act}' -> {refreshed.compact_line()}{warn}"
+        return ok, refreshed, f"Window action '{act}' -> {refreshed.compact_line()}{fg_warn}{warn}"
+
+    def close_window(
+        self,
+        title_contains: str | None = None,
+        process_name: str | None = None,
+        hwnd: int | None = None,
+        timeout_s: float = 3.0,
+    ) -> bool:
+        """Safely close a window via WM_CLOSE and poll IsWindow until dismissed or timed out."""
+        win = self.resolve_window(
+            hwnd=hwnd, title_contains=title_contains, process_name=process_name
+        )
+        if not win:
+            return False
+        closed = win32_api.close_window(win.hwnd, timeout_s=timeout_s)
+        if closed and self.target_hwnd == win.hwnd:
+            self.target_hwnd = None
+            self._last_target_window = None
+        return closed
+
+    def handle_modal(
+        self,
+        buttons: tuple[str, ...] | list[str] = ("确认", "确定", "OK", "是", "继续"),
+        process_name: str | None = None,
+        title_contains: str | None = None,
+        hwnd: int | None = None,
+        timeout_s: float = 0.5,
+        wait_appear: bool = False,
+        fuzzy: bool = True,
+    ) -> str | None:
+        """Zero-cost Win32 modal detector + button clicker (0 OCR / 0 screenshot when no modal exists)."""
+        input_driver.check_safety_guard()
+        target_hwnd: int | None = None
+        target_pid: int | None = None
+
+        if hwnd is not None:
+            target_hwnd = int(hwnd)
+            if win32_api.is_window(target_hwnd):
+                target_pid = win32_api.get_window_pid(target_hwnd)
+        elif process_name or title_contains:
+            win = self.resolve_window(title_contains=title_contains, process_name=process_name)
+            if win is not None:
+                target_hwnd = win.hwnd
+                target_pid = win.pid
+        elif self.target_hwnd and win32_api.is_window(self.target_hwnd):
+            target_hwnd = self.target_hwnd
+            if self._last_target_window and self._last_target_window.hwnd == target_hwnd:
+                target_pid = self._last_target_window.pid
+            else:
+                target_pid = win32_api.get_window_pid(target_hwnd)
+        else:
+            fg_h = win32_api.get_foreground_hwnd()
+            if fg_h:
+                target_hwnd = fg_h
+                target_pid = win32_api.get_window_pid(fg_h)
+
+        popups = win32_api.find_modal_popups(target_hwnd=target_hwnd, pid=target_pid)
+        if not popups and wait_appear and timeout_s > 0:
+            deadline = time.perf_counter() + float(timeout_s)
+            while not popups and time.perf_counter() < deadline:
+                input_driver.check_safety_guard()
+                time.sleep(0.05)
+                popups = win32_api.find_modal_popups(target_hwnd=target_hwnd, pid=target_pid)
+
+        if not popups:
+            return None
+
+        btn_list = [str(b).strip() for b in buttons if str(b).strip()]
+        if not btn_list:
+            return None
+        query = "|".join(btn_list)
+        btn_norms = [(idx, lbl, ocr_engine._normalize_for_match(lbl)) for idx, lbl in enumerate(btn_list)]
+
+        def _match_priority(m: TextMatch) -> tuple[int, str]:
+            t_norm = ocr_engine._normalize_for_match(m.text)
+            # 1. Exact normalized match
+            for idx, lbl, l_norm in btn_norms:
+                if t_norm == l_norm:
+                    return idx, lbl
+            # 2. Substring match
+            for idx, lbl, l_norm in btn_norms:
+                if l_norm and (l_norm in t_norm or t_norm in l_norm):
+                    return idx, lbl
+            return len(btn_list), m.text
+
+        for modal in popups:
+            self._check_allowlist(modal)
+            if modal.uipi_blocked:
+                raise PermissionError(
+                    f"Modal window '{modal.title}' ({modal.process_name}) is elevated; Windows UIPI blocks input."
+                )
+            matches, _rect, _stats = self.find_text(
+                query=query,
+                scope="window",
+                hwnd=modal.hwnd,
+                include_uia=True,
+                include_ocr=True,
+                fuzzy=fuzzy,
+            )
+            if not matches:
+                continue
+
+            ranked = [
+                (_match_priority(m)[0], -m.score, 0 if m.source == "UIA" else 1, _match_priority(m)[1], m)
+                for m in matches
+            ]
+            ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+            _prio, _neg_score, _src_rank, matched_label, chosen = ranked[0]
+            px, py = chosen.screen_center
+            humanize = self.demo.active and self.demo.humanize
+            input_driver.click_at(px, py, button="left", clicks=1, humanize=humanize)
+
+            # Wait briefly for modal dismissal so subsequent clicks never race
+            dismiss_deadline = time.perf_counter() + max(0.15, float(timeout_s))
+            while time.perf_counter() < dismiss_deadline:
+                if not win32_api.is_window(modal.hwnd):
+                    break
+                time.sleep(0.03)
+            return matched_label
+
+        return None
 
     def _check_allowlist(self, win: WindowInfo | None) -> None:
         if not self.allowed_processes or win is None:
@@ -204,6 +362,7 @@ class DesktopEngine:
                 win = win32_api.get_window_info(win.hwnd) or win
             if win:
                 self.target_hwnd = win.hwnd
+                self._last_target_window = win
 
         vs = win32_api.get_virtual_screen_rect()
 
@@ -285,6 +444,142 @@ class DesktopEngine:
             capture_rect = clamped
         return win, base_rect, capture_rect, is_zoomed, scan_targets, popup_count
 
+    def _resolve_capture_context_fast(
+        self,
+        scope: str = "window",
+        hwnd: int | None = None,
+        title_contains: str | None = None,
+        process_name: str | None = None,
+        monitor_index: int = 0,
+        region: list[float] | None = None,
+    ) -> tuple[WindowInfo | None, Rect, Rect, bool]:
+        """Ultra-fast (< 1ms) capture context avoiding EnumWindows / list_pid_windows."""
+        win: WindowInfo | None = None
+        if scope == "window":
+            if hwnd is None and not title_contains and not process_name and self.target_hwnd:
+                cached = self._last_target_window
+                if (
+                    cached is not None
+                    and cached.hwnd == self.target_hwnd
+                    and win32_api.is_window(self.target_hwnd)
+                    and not win32_api.user32.IsIconic(self.target_hwnd)
+                ):
+                    rect = win32_api.get_window_rect(self.target_hwnd)
+                    fg_h = win32_api.get_foreground_hwnd()
+                    win = WindowInfo(
+                        hwnd=cached.hwnd,
+                        pid=cached.pid,
+                        process_name=cached.process_name,
+                        title=cached.title,
+                        class_name=cached.class_name,
+                        rect=rect,
+                        is_minimized=False,
+                        is_maximized=cached.is_maximized,
+                        is_foreground=(cached.hwnd == fg_h),
+                        is_elevated=cached.is_elevated,
+                        uipi_blocked=cached.uipi_blocked,
+                    )
+                else:
+                    win = self.resolve_window()
+                    if win is not None:
+                        self.target_hwnd = win.hwnd
+                        self._last_target_window = win
+            else:
+                if (
+                    hwnd is not None
+                    and self._last_target_window is not None
+                    and self._last_target_window.hwnd == hwnd
+                    and win32_api.is_window(hwnd)
+                    and not win32_api.user32.IsIconic(hwnd)
+                ):
+                    cached = self._last_target_window
+                    rect = win32_api.get_window_rect(hwnd)
+                    fg_h = win32_api.get_foreground_hwnd()
+                    win = WindowInfo(
+                        hwnd=cached.hwnd,
+                        pid=cached.pid,
+                        process_name=cached.process_name,
+                        title=cached.title,
+                        class_name=cached.class_name,
+                        rect=rect,
+                        is_minimized=False,
+                        is_maximized=cached.is_maximized,
+                        is_foreground=(cached.hwnd == fg_h),
+                        is_elevated=cached.is_elevated,
+                        uipi_blocked=cached.uipi_blocked,
+                    )
+                else:
+                    win = self.resolve_window(
+                        hwnd=hwnd, title_contains=title_contains, process_name=process_name
+                    )
+                    if win is not None:
+                        self.target_hwnd = win.hwnd
+                        self._last_target_window = win
+
+        vs = win32_api.get_virtual_screen_rect()
+        if scope == "window" and win and not win.is_minimized and win.rect.is_valid:
+            base_rect = win.rect.clip(vs)
+            if not base_rect.is_valid:
+                base_rect = win32_api.get_primary_monitor_rect()
+        elif scope == "monitor":
+            mons = win32_api.list_monitors()
+            base_rect = (
+                mons[monitor_index].rect
+                if 0 <= monitor_index < len(mons)
+                else win32_api.get_primary_monitor_rect()
+            )
+        else:
+            base_rect = win32_api.get_primary_monitor_rect()
+
+        is_zoomed = False
+        if region and len(region) == 4:
+            capture_rect = base_rect.normalized_to_subrect(
+                region[0], region[1], region[2], region[3]
+            ).clip(vs)
+            if not capture_rect.is_valid:
+                capture_rect = base_rect
+            is_zoomed = True
+        else:
+            capture_rect = base_rect
+
+        clamped = capture_rect.clip(vs)
+        if clamped.is_valid:
+            capture_rect = clamped
+        return win, base_rect, capture_rect, is_zoomed
+
+    def ensure_observation_bytes(self, obs: Observation) -> bytes | None:
+        """Lazily encode a fast-path Observation into JPEG/PNG bytes only when sent to an LLM."""
+        if obs.unchanged or obs.annotated_image_bytes is not None:
+            return obs.annotated_image_bytes
+        raw_img = obs._raw_image
+        if raw_img is None:
+            return None
+        img = raw_img
+        max_dim = obs._lazy_max_dim
+        if max_dim > 0 and max(img.width, img.height) > max_dim:
+            scale = max_dim / float(max(img.width, img.height))
+            img = img.resize(
+                (max(1, int(round(img.width * scale))), max(1, int(round(img.height * scale)))),
+                Image.Resampling.LANCZOS,
+            )
+        img_bytes, img_fmt = vision.encode_image(
+            img.convert("RGB"),
+            fmt=("png" if obs._lazy_lossless else "jpeg"),
+            quality=82,
+        )
+        obs.annotated_image_bytes = img_bytes
+        obs.image_width = img.width
+        obs.image_height = img.height
+        obs.image_format = img_fmt
+        if not obs.annotated_image_path:
+            self._shot_counter += 1
+            ext = "png" if img_fmt == "png" else "jpg"
+            shot_path = self.artifact_dir / f"obs_{int(time.time())}_{self._shot_counter:04d}.{ext}"
+            shot_path.write_bytes(img_bytes)
+            self._cleanup_old_shots()
+            obs.annotated_image_path = str(shot_path)
+        return img_bytes
+
     # ------------------------------------------------------------------
     # Observation (PID-aware UIA + WinRT OCR + SoM + Zoom + Frame Diff)
     # ------------------------------------------------------------------
@@ -298,7 +593,7 @@ class DesktopEngine:
         region: list[float] | None = None,  # [x1, y1, x2, y2] in 0..1000 relative to base capture
         focus_first: bool = False,
         include_uia: bool = True,
-        include_ocr: str | bool = "auto",  # "auto" | True | False
+        include_ocr: str | bool = "auto",  # "auto" | "never" | True | False
         draw_som: bool = True,
         draw_grid: bool = False,
         max_elements: int = 100,
@@ -308,6 +603,96 @@ class DesktopEngine:
         unchanged_threshold: float = 0.25,
         save_clean_to: str | None = None,
     ) -> Observation:
+        ocr_mode = (
+            include_ocr.lower().strip()
+            if isinstance(include_ocr, str)
+            else ("true" if include_ocr else "false")
+        )
+        fast_path = (
+            not include_uia
+            and ocr_mode in ("false", "off", "never", "no", "0")
+            and not draw_grid
+            and not focus_first
+        )
+
+        if fast_path:
+            win, base_rect, capture_rect, is_zoomed = self._resolve_capture_context_fast(
+                scope=scope,
+                hwnd=hwnd,
+                title_contains=title_contains,
+                process_name=process_name,
+                monitor_index=monitor_index,
+                region=region,
+            )
+            self._last_scope = scope
+            raw_img = vision.capture_rect_image(capture_rect)
+
+            clean_note = ""
+            saved_path = ""
+            if save_clean_to:
+                out_path = vision.save_image_fast(raw_img, save_clean_to)
+                saved_path = str(out_path)
+                clean_note = f"Clean screenshot saved: {out_path}"
+
+            diff_pct: float | None = None
+            if (
+                skip_if_unchanged
+                and self._last_raw_image is not None
+                and self.last_observation is not None
+                and self.last_observation.capture_rect == capture_rect
+            ):
+                diff_pct = vision.compute_image_diff(self._last_raw_image, raw_img)
+                if diff_pct <= unchanged_threshold:
+                    return Observation(
+                        timestamp=time.time(),
+                        capture_rect=capture_rect,
+                        image_width=self.last_observation.image_width,
+                        image_height=self.last_observation.image_height,
+                        annotated_image_path=saved_path or self.last_observation.annotated_image_path,
+                        annotated_image_bytes=None,
+                        image_format=self.last_observation.image_format,
+                        target_window=win,
+                        base_rect=base_rect,
+                        elements=[],
+                        ocr_lines=[],
+                        popup_count=0,
+                        uia_scan_ms=0,
+                        ocr_scan_ms=0,
+                        diff_percent=diff_pct,
+                        unchanged=True,
+                        is_zoomed=is_zoomed,
+                        note=f"Screen unchanged (diff={diff_pct}%). Reusing previous observation.",
+                    )
+
+            lazy_lossless = lossless or is_zoomed
+            lazy_max_dim = max(max_dim, 1600) if is_zoomed else max_dim
+            obs = Observation(
+                timestamp=time.time(),
+                capture_rect=capture_rect,
+                image_width=raw_img.width,
+                image_height=raw_img.height,
+                annotated_image_path=saved_path,
+                annotated_image_bytes=None,
+                image_format=("png" if lazy_lossless else "jpeg"),
+                target_window=win,
+                base_rect=base_rect,
+                elements=[],
+                ocr_lines=[],
+                popup_count=0,
+                uia_scan_ms=0,
+                ocr_scan_ms=0,
+                diff_percent=diff_pct,
+                unchanged=False,
+                is_zoomed=is_zoomed,
+                note=clean_note,
+                _raw_image=raw_img,
+                _lazy_max_dim=lazy_max_dim,
+                _lazy_lossless=lazy_lossless,
+            )
+            self.last_observation = obs
+            self._last_raw_image = raw_img
+            return obs
+
         win, base_rect, capture_rect, is_zoomed, scan_targets, popup_count = self._resolve_capture_context(
             scope=scope,
             hwnd=hwnd,
@@ -330,13 +715,11 @@ class DesktopEngine:
         # Optional clean full-resolution screenshot export (e.g., for documentation/Word tutorials)
         clean_note = ""
         if save_clean_to:
-            out_path = Path(save_clean_to)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            raw_img.save(out_path, format="PNG", optimize=True)
+            out_path = vision.save_image_fast(raw_img, save_clean_to)
             clean_note = f"Clean screenshot saved: {out_path}"
 
         # Compute frame diff against previous raw screenshot of same size/rect
-        diff_pct: float | None = None
+        diff_pct = None
         unchanged = False
         if (
             self._last_raw_image is not None
@@ -386,11 +769,6 @@ class DesktopEngine:
                 self._record_uia_probe(win, is_zoomed, popup_count, len(elements))
 
         # Optional / Auto WinRT OCR (triggers automatically on zoomed ROIs with sparse UIA!)
-        ocr_mode = (
-            include_ocr.lower().strip()
-            if isinstance(include_ocr, str)
-            else ("true" if include_ocr else "false")
-        )
         should_ocr = (
             ocr_mode in ("true", "on", "always", "yes", "1")
             or (ocr_mode == "auto" and is_zoomed and len(elements) < 8)
@@ -467,7 +845,8 @@ class DesktopEngine:
             + f" uia={len(obs.elements)} ({obs.uia_scan_ms}ms)"
             + (f" ocr={len(obs.ocr_lines)} ({obs.ocr_scan_ms}ms)" if obs.ocr_lines or obs.ocr_scan_ms else "")
         )
-        lines.append(f"Saved: {obs.annotated_image_path}")
+        if obs.annotated_image_path:
+            lines.append(f"Saved: {obs.annotated_image_path}")
         if obs.note:
             lines.append(obs.note)
 
@@ -534,6 +913,247 @@ class DesktopEngine:
         if self.last_observation is not None and self.last_observation.base_rect is not None:
             return self.last_observation.base_rect
         return win32_api.get_primary_monitor_rect()
+
+    def _resolve_region_rect(
+        self,
+        region: list[float] | tuple[float, ...] | None,
+        space: str = "window",
+    ) -> tuple[Rect, Rect]:
+        """Resolve `(base_rect, target_rect)` in physical screen pixels for region waits and icon matching."""
+        vs = win32_api.get_virtual_screen_rect()
+        sp = (space or "window").lower().strip()
+        if sp in ("px", "pixel", "pixels"):
+            base_rect = self._resolve_window_rect()
+            if region is None:
+                return base_rect, base_rect
+            if len(region) != 4:
+                raise ValueError(f"region must have 4 elements [x1, y1, x2, y2], got {region!r}")
+            x1, y1, x2, y2 = (int(round(float(v))) for v in region)
+            target = Rect(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)).clip(vs)
+            if not target.is_valid:
+                raise ValueError(f"Pixel region {region!r} is empty or outside virtual screen {vs}.")
+            return base_rect, target
+
+        if sp == "window":
+            base_rect = self._resolve_window_rect()
+        elif sp == "last":
+            base_rect = self._ensure_capture_rect().clip(vs)
+        elif sp in ("desktop", "screen"):
+            base_rect = win32_api.get_primary_monitor_rect().clip(vs)
+        else:
+            raise ValueError(
+                f"Unknown coordinate space {space!r} (expected 'window'|'last'|'desktop'|'px')."
+            )
+
+        if not base_rect.is_valid:
+            base_rect = win32_api.get_primary_monitor_rect()
+        if region is None:
+            return base_rect, base_rect
+        if len(region) != 4:
+            raise ValueError(f"region must have 4 elements [x1, y1, x2, y2], got {region!r}")
+        target = base_rect.normalized_to_subrect(
+            float(region[0]), float(region[1]), float(region[2]), float(region[3])
+        ).clip(vs)
+        if not target.is_valid:
+            target = base_rect
+        return base_rect, target
+
+    def wait_region_change(
+        self,
+        region: list[float] | tuple[float, ...],
+        space: str = "window",
+        min_diff: float = 0.02,
+        timeout_s: float = 10.0,
+        poll_ms: int = 80,
+    ) -> bool:
+        """Poll a local region until normalized grayscale MAD against baseline reaches `min_diff`."""
+        _base, target_rect = self._resolve_region_rect(region, space=space)
+        baseline = vision.capture_rect_image(target_rect)
+        t0 = time.perf_counter()
+        poll_s = max(0.015, float(poll_ms) / 1000.0)
+        threshold = max(0.0, float(min_diff))
+
+        while True:
+            input_driver.check_safety_guard()
+            elapsed = time.perf_counter() - t0
+            if elapsed >= timeout_s:
+                return False
+            time.sleep(min(poll_s, max(0.0, timeout_s - elapsed)))
+            curr = vision.capture_rect_image(target_rect)
+            if vision.compute_frame_mad(baseline, curr) >= threshold:
+                return True
+
+    def wait_region_settle(
+        self,
+        region: list[float] | tuple[float, ...],
+        space: str = "window",
+        stable_ms: int = 350,
+        max_diff: float = 0.005,
+        timeout_s: float = 10.0,
+        poll_ms: int = 80,
+    ) -> bool:
+        """Poll a local region until consecutive frame MAD stays `< max_diff` for `stable_ms`."""
+        _base, target_rect = self._resolve_region_rect(region, space=space)
+        prev = vision.capture_rect_image(target_rect)
+        t0 = time.perf_counter()
+        prev_ts = t0
+        stable_since: float | None = None
+        poll_s = max(0.015, float(poll_ms) / 1000.0)
+        threshold = max(0.0, float(max_diff))
+        req_stable_ms = max(0.0, float(stable_ms))
+
+        while True:
+            input_driver.check_safety_guard()
+            elapsed = time.perf_counter() - t0
+            if elapsed >= timeout_s:
+                return False
+            time.sleep(min(poll_s, max(0.0, timeout_s - elapsed)))
+            curr = vision.capture_rect_image(target_rect)
+            now = time.perf_counter()
+            mad = vision.compute_frame_mad(prev, curr)
+            if mad < threshold:
+                if stable_since is None:
+                    stable_since = prev_ts
+                if (now - stable_since) * 1000.0 >= req_stable_ms:
+                    return True
+            else:
+                stable_since = None
+            prev = curr
+            prev_ts = now
+
+    def mouse_move_rel(
+        self,
+        dx: int,
+        dy: int,
+        steps: int = 1,
+        duration_ms: int = 0,
+    ) -> None:
+        """Send pure Win32 relative mouse deltas (for 3D viewports, games, CAD orbit, remote desktops)."""
+        input_driver.check_safety_guard(corner_failsafe=False)
+        fg = win32_api.get_foreground_window_info()
+        self._check_allowlist(fg)
+        if fg and fg.uipi_blocked:
+            raise PermissionError(
+                f"Active window '{fg.title}' ({fg.process_name}) is running as Administrator; Windows UIPI blocks input."
+            )
+        input_driver.move_mouse_relative(dx=dx, dy=dy, steps=steps, duration_ms=duration_ms)
+
+    # ------------------------------------------------------------------
+    # Lightweight Icon Template Matching (v0.5)
+    # ------------------------------------------------------------------
+    def crop_template(
+        self,
+        region: list[float] | tuple[float, ...],
+        save_to: str | Path,
+        space: str = "window",
+    ) -> str:
+        """Capture a region and save it as a reusable icon template image."""
+        _base, target_rect = self._resolve_region_rect(region, space=space)
+        img = vision.capture_rect_image(target_rect)
+        out_path = vision.save_image_fast(img, save_to)
+        return str(out_path)
+
+    def find_icon(
+        self,
+        template_path: str | Path,
+        region: list[float] | tuple[float, ...] | None = None,
+        space: str = "window",
+        threshold: float = 0.88,
+        scales: tuple[float, ...] | list[float] = (1.0,),
+        max_results: int = 20,
+        backend: str = "auto",
+    ) -> list[IconMatch]:
+        """Locate occurrences of an icon template inside a window/region (cv2 -> numpy -> Pillow)."""
+        tpath = Path(template_path)
+        if not tpath.exists():
+            raise FileNotFoundError(f"Icon template not found: {tpath}")
+        with Image.open(tpath) as tmpl_raw:
+            tmpl_img = tmpl_raw.copy()
+
+        base_rect, target_rect = self._resolve_region_rect(region, space=space)
+        hay_img = vision.capture_rect_image(target_rect)
+        return vision.match_template(
+            haystack_img=hay_img,
+            template_img=tmpl_img,
+            capture_rect=target_rect,
+            base_rect=base_rect,
+            threshold=threshold,
+            scales=scales,
+            template_path=str(tpath),
+            max_results=max_results,
+            backend=backend,
+        )
+
+    def click_icon(
+        self,
+        template_path: str | Path,
+        occurrence: int = 1,
+        region: list[float] | tuple[float, ...] | None = None,
+        space: str = "window",
+        threshold: float = 0.88,
+        scales: tuple[float, ...] | list[float] = (1.0,),
+        button: str = "left",
+        clicks: int = 1,
+        offset_x: int = 0,
+        offset_y: int = 0,
+        modifiers: list[str] | None = None,
+        hover_only: bool = False,
+        hold_ms: int = 0,
+        note: str | None = None,
+        backend: str = "auto",
+    ) -> IconMatch:
+        """Find an icon template and click the requested occurrence, returning the matched IconMatch."""
+        self._preflight_target()
+        matches = self.find_icon(
+            template_path=template_path,
+            region=region,
+            space=space,
+            threshold=threshold,
+            scales=scales,
+            backend=backend,
+        )
+        if not matches:
+            raise LookupError(
+                f"Icon template {str(template_path)!r} not found (threshold={threshold}, region={region}, space={space})."
+            )
+        idx = (len(matches) - 1) if occurrence < 0 else (occurrence - 1)
+        if idx < 0 or idx >= len(matches):
+            raise IndexError(
+                f"Occurrence {occurrence} out of range for icon {str(template_path)!r} (found {len(matches)} matches)."
+            )
+        chosen = matches[idx]
+        px = chosen.screen_center[0] + int(offset_x)
+        py = chosen.screen_center[1] + int(offset_y)
+        humanize = self.demo.active and self.demo.humanize
+
+        if self.demo.active:
+            icon_name = Path(template_path).stem
+            step_desc = note or f"点击图标「{icon_name}」"
+            target_r = (
+                chosen.rect
+                if (offset_x == 0 and offset_y == 0)
+                else Rect(px - 14, py - 14, px + 14, py + 14)
+            )
+            self.demo.record_step(
+                description=step_desc,
+                action=f"click_icon({icon_name!r})",
+                capture_rect=self._demo_window_rect(),
+                target_rect=target_r,
+                target_point=(px, py),
+            )
+
+        input_driver.click_at(
+            px,
+            py,
+            button=button,
+            clicks=clicks,
+            modifiers=modifiers,
+            hover_only=hover_only,
+            hold_ms=hold_ms,
+            humanize=humanize,
+        )
+        self._demo_pause()
+        return chosen
 
     def resolve_point(
         self,

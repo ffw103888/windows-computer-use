@@ -164,3 +164,15 @@ windows-computer-use/
 - **Aucune élévation de privilèges** : les fenêtres élevées (UAC / UIPI) retournent `ADMIN_UIPI_BLOCKED` sans jamais contourner l'isolation Windows.
 - **Zéro secret dans Git** : aucune clé API, aucun fichier `.sde`, aucun enregistrement vocal personnel ni nom d'hôte interne.
 - **Domaine d'excellence** : idéal pour les formulaires, menus, chaînes d'outils, workflows inter-applications et dessins assistés par accrochage (Snapping) ; non conçu pour la retouche artistique libre au pixel près.
+
+---
+
+## Remerciements & Références
+
+Un grand merci à la communauté **[LINUX DO](https://linux.do)** pour ses échanges inspirants autour de l'IA et des outils open source, ainsi qu'aux projets et bibliothèques suivants qui ont guidé la conception de ce moteur :
+
+- **[deepseek-ai/deepseek-harness (`cua-mcp`)](https://github.com/deepseek-ai/deepseek-harness)** : inspiration principale de `desktop_run_code` (REPL Python persistant, projection sélective via `inspect()`, relâchement automatique en ordre inverse des touches maintenues).
+- **[orakulzero/agy-computer-use](https://github.com/orakulzero/agy-computer-use)** & **[CursorTouch/Windows-MCP](https://github.com/CursorTouch/Windows-MCP)** : inspiration pour l'ancrage natif Windows UIA + Set-of-Marks et l'intégration MCP légère.
+- **[microsoft/UFO](https://github.com/microsoft/UFO)** & **[microsoft/OmniParser](https://github.com/microsoft/OmniParser)** : inspiration pour l'architecture des agents GUI Windows, l'élagage UIA et le repérage visuel sur zones non UIA.
+- **[rubenitx/stackshot](https://github.com/rubenitx/stackshot)** : inspiration visuelle pour les captures annotées à cadre rouge et numéros d'étapes du mode tutoriel optionnel.
+- **Écosystème open source de base** : [Model Context Protocol (`mcp`)](https://github.com/modelcontextprotocol/python-sdk), [`mss`](https://github.com/BoboTiG/python-mss), [Pillow](https://github.com/python-pillow/Pillow), [`comtypes`](https://github.com/enthought/comtypes), [`pywinrt`](https://github.com/pywinrt/pywinrt), [`python-docx`](https://github.com/python-openxml/python-docx) et [FFmpeg](https://ffmpeg.org/).

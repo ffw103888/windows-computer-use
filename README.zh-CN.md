@@ -164,3 +164,15 @@ windows-computer-use/
 - **严禁绕过权限**：遇到提权窗口（UAC / UIPI）时自动上报 `ADMIN_UIPI_BLOCKED`，绝不绕过系统安全边界。
 - **零密钥入库**：仓库不包含任何 API Key、数据库 `.sde` 连接文件、个人录音或内部服务域名。
 - **适用边界**：极擅长企业级桌面软件的表单、菜单、工具流、跨软件协同与配合捕捉（Snapping）的绘图操作；不适用于纯像素级自由手绘精修。
+
+---
+
+## 致谢与参考项目
+
+特别感谢 **[LINUX DO](https://linux.do)** 社区在 AI 与开源工具方向的交流启发与分享，同时感谢以下在架构设计、视觉定位与演示标注方面提供重要参考的开源项目与基础生态：
+
+- **[deepseek-ai/deepseek-harness (`cua-mcp`)](https://github.com/deepseek-ai/deepseek-harness)**：核心启发了 `desktop_run_code` 的持久化 Python 会话驱动、`inspect()` 按需上下文投影，以及异常时按反序自动释放持键状态的设计。
+- **[orakulzero/agy-computer-use](https://github.com/orakulzero/agy-computer-use)** & **[CursorTouch/Windows-MCP](https://github.com/CursorTouch/Windows-MCP)**：为 Windows 原生 UIA + Set-of-Marks 定位及轻量级 MCP Server 桥接提供了宝贵思路。
+- **[microsoft/UFO](https://github.com/microsoft/UFO)** & **[microsoft/OmniParser](https://github.com/microsoft/OmniParser)**：在 Windows GUI Agent 分层架构、UIA 节点剪枝以及无 UIA 画面视觉定位方向提供了重要参考。
+- **[rubenitx/stackshot](https://github.com/rubenitx/stackshot)**：启发了按需演示模式中红框高亮 + 自动递增步骤编号的教程截图标注风格。
+- **核心开源基础组件**：[Model Context Protocol (`mcp`)](https://github.com/modelcontextprotocol/python-sdk)、[`mss`](https://github.com/BoboTiG/python-mss)、[Pillow](https://github.com/python-pillow/Pillow)、[`comtypes`](https://github.com/enthought/comtypes)、[`pywinrt`](https://github.com/pywinrt/pywinrt)、[`python-docx`](https://github.com/python-openxml/python-docx) 与 [FFmpeg](https://ffmpeg.org/)。

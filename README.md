@@ -164,3 +164,15 @@ windows-computer-use/
 - **No Privilege Escalation**: elevated/UAC windows surface `ADMIN_UIPI_BLOCKED` cleanly — Windows UIPI boundaries are never bypassed.
 - **Zero Secrets in Git**: contains no API keys, `.sde` database connections, personal voice recordings, or private hostnames.
 - **Best-Fit Scope**: excels at enterprise desktop forms, menus, tool chains, cross-app workflows, and snap-assisted drawing; not intended for freehand pixel-level illustration.
+
+---
+
+## Acknowledgements & References
+
+Special thanks to the **[LINUX DO](https://linux.do)** community for inspiring discussions and open-source AI/Computer Use sharing, as well as the following projects and ecosystems that inspired parts of this engine:
+
+- **[deepseek-ai/deepseek-harness (`cua-mcp`)](https://github.com/deepseek-ai/deepseek-harness)** — Core inspiration for `desktop_run_code` (persistent Python REPL orchestration, selective `inspect()` context projection, and reverse-order held-input auto-release).
+- **[orakulzero/agy-computer-use](https://github.com/orakulzero/agy-computer-use)** & **[CursorTouch/Windows-MCP](https://github.com/CursorTouch/Windows-MCP)** — Inspiration for native Windows UIA + Set-of-Marks grounding and lightweight MCP server integration.
+- **[microsoft/UFO](https://github.com/microsoft/UFO)** & **[microsoft/OmniParser](https://github.com/microsoft/OmniParser)** — Inspiration for Windows GUI agent architecture, UIA pruning, and visual grounding on non-UIA canvases.
+- **[rubenitx/stackshot](https://github.com/rubenitx/stackshot)** — Visual inspiration for the opt-in tutorial recorder's red-box numbered callout screenshots.
+- **Core Open-Source Ecosystem**: [Model Context Protocol (`mcp`)](https://github.com/modelcontextprotocol/python-sdk), [`mss`](https://github.com/BoboTiG/python-mss), [Pillow](https://github.com/python-pillow/Pillow), [`comtypes`](https://github.com/enthought/comtypes), [`pywinrt`](https://github.com/pywinrt/pywinrt), [`python-docx`](https://github.com/python-openxml/python-docx), and [FFmpeg](https://ffmpeg.org/).

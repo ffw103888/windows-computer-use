@@ -164,3 +164,15 @@ windows-computer-use/
 - **Keine Rechteausweitung**: Fenster mit Administratorrechten (UAC / UIPI) melden sauber `ADMIN_UIPI_BLOCKED`; Windows-Sicherheitsgrenzen werden niemals umgangen.
 - **Null Geheimnisse im Repository**: keine API-Keys, `.sde`-Verbindungen, privaten Sprachaufnahmen oder internen Hostnamen.
 - **Stärken & Grenzen**: hervorragend geeignet für Enterprise-Formulare, Menüs, Tool-Ketten, App-übergreifende Workflows und Fang-gestütztes Zeichnen (Snapping); nicht für freie pixelgenaue Bildretusche gedacht.
+
+---
+
+## Danksagungen & Referenzen
+
+Besonderer Dank gilt der Community **[LINUX DO](https://linux.do)** für wertvolle Diskussionen und Impulse rund um KI- und Open-Source-Werkzeuge sowie den folgenden Projekten und Ökosystemen, die wichtige Ideen zu dieser Engine beigetragen haben:
+
+- **[deepseek-ai/deepseek-harness (`cua-mcp`)](https://github.com/deepseek-ai/deepseek-harness)** — Zentrale Inspiration für `desktop_run_code` (persistente Python-REPL-Steuerung, selektive Kontextprojektion via `inspect()` und automatisches Rückwärts-Lösen gehaltener Eingaben bei Fehlern).
+- **[orakulzero/agy-computer-use](https://github.com/orakulzero/agy-computer-use)** & **[CursorTouch/Windows-MCP](https://github.com/CursorTouch/Windows-MCP)** — Inspiration für natives Windows-UIA- + Set-of-Marks-Grounding und leichtgewichtige MCP-Server-Anbindung.
+- **[microsoft/UFO](https://github.com/microsoft/UFO)** & **[microsoft/OmniParser](https://github.com/microsoft/OmniParser)** — Impulse für Windows-GUI-Agentenarchitektur, UIA-Pruning und visuelles Grounding auf UIA-freien Flächen.
+- **[rubenitx/stackshot](https://github.com/rubenitx/stackshot)** — Visuelle Inspiration für die rot umrahmten, durchnummerierten Schritt-Screenshots im optionalen Tutorial-Modus.
+- **Open-Source-Basis-Stack**: [Model Context Protocol (`mcp`)](https://github.com/modelcontextprotocol/python-sdk), [`mss`](https://github.com/BoboTiG/python-mss), [Pillow](https://github.com/python-pillow/Pillow), [`comtypes`](https://github.com/enthought/comtypes), [`pywinrt`](https://github.com/pywinrt/pywinrt), [`python-docx`](https://github.com/python-openxml/python-docx) und [FFmpeg](https://ffmpeg.org/).

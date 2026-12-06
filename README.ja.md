@@ -164,3 +164,15 @@ windows-computer-use/
 - **権限昇格の禁止**：管理者権限（UAC / UIPI）ウィンドウに遭遇した場合は `ADMIN_UIPI_BLOCKED` を返却し、OS の保護境界を迂回しません。
 - **シークレット完全除外**：API キー、`.sde` 接続ファイル、個人の音声データ、社内ホスト名はリポジトリに一切含まれません。
 - **得意領域と境界**：業務系デスクトップソフトのフォーム・メニュー・ツール実行・アプリ間連携・スナップ補助付き作図に極めて強い一方、ピクセル単位のフリーハンド精密レタッチ用途には適しません。
+
+---
+
+## 謝辞・参考プロジェクト
+
+AI・オープンソース技術に関する活発な議論と共有をいただいた **[LINUX DO](https://linux.do)** コミュニティ、ならびに本エンジンの設計・開発において参考にさせていただいた以下のオープンソースプロジェクトとエコシステムに感謝いたします：
+
+- **[deepseek-ai/deepseek-harness (`cua-mcp`)](https://github.com/deepseek-ai/deepseek-harness)**：`desktop_run_code` の永続 Python REPL 実行、`inspect()` による選択的コンテキスト返却、およびエラー時の押下入力自動解放設計の着想元。
+- **[orakulzero/agy-computer-use](https://github.com/orakulzero/agy-computer-use)** & **[CursorTouch/Windows-MCP](https://github.com/CursorTouch/Windows-MCP)**：Windows ネイティブ UIA ＋ Set-of-Marks 位置特定および軽量 MCP サーバー設計の参考。
+- **[microsoft/UFO](https://github.com/microsoft/UFO)** & **[microsoft/OmniParser](https://github.com/microsoft/OmniParser)**：Windows GUI エージェント設計、UIA 枝刈り、および非 UIA キャンバス向け視覚グラウンディングの参考。
+- **[rubenitx/stackshot](https://github.com/rubenitx/stackshot)**：オプトイン録画モードにおける赤枠＋ステップ番号付きチュートリアル画像注釈スタイルの着想元。
+- **コア OSS エコシステム**：[Model Context Protocol (`mcp`)](https://github.com/modelcontextprotocol/python-sdk)、[`mss`](https://github.com/BoboTiG/python-mss)、[Pillow](https://github.com/python-pillow/Pillow)、[`comtypes`](https://github.com/enthought/comtypes)、[`pywinrt`](https://github.com/pywinrt/pywinrt)、[`python-docx`](https://github.com/python-openxml/python-docx)、[FFmpeg](https://ffmpeg.org/)。

@@ -60,9 +60,11 @@ fn mcp_initialize_and_tools_list_expose_v0_2_surface() {
 
     let list = rpc(&ctx, 2, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 20);
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"desktop_app_script"));
+    assert!(names.contains(&"desktop_operate"));
+    assert!(names.contains(&"desktop_artifact"));
 
     let click = tools.iter().find(|t| t["name"] == "desktop_click").unwrap();
     let click_props = &click["inputSchema"]["properties"];
@@ -528,4 +530,68 @@ fn web_suite_oopif_password_box_redaction_and_slo_gate() {
         report.violations
     );
     let _ = std::fs::remove_dir_all(&trace_base);
+}
+
+#[test]
+fn v210_desktop_operate_and_desktop_artifact_end_to_end_mcp_roundtrip() {
+    let ctx = make_context(1_000);
+
+    // 1. Route excel transform_artifact -> must pick offline_file over GUI.
+    let routed = call_tool(
+        &ctx,
+        201,
+        "desktop_operate",
+        json!({
+            "action": "route",
+            "app": "excel",
+            "operation": "transform_artifact"
+        }),
+    );
+    assert_eq!(routed["result"]["isError"], false);
+    let route_json: Value = serde_json::from_str(first_text(&routed)).unwrap();
+    assert_eq!(
+        route_json["decision"]["selected"]["channel"],
+        "offline_file"
+    );
+    assert_eq!(route_json["default_commit_policy"], "draft_only");
+
+    // 2. Live IME probe must return structured JSON cleanly.
+    let ime = call_tool(
+        &ctx,
+        202,
+        "desktop_operate",
+        json!({ "action": "ime_probe", "hwnd": 0, "key": "Enter" }),
+    );
+    assert_eq!(ime["result"]["isError"], false);
+
+    // 3. Offline WAL-supervised XLSX generation + inspection through desktop_artifact.
+    let dir = std::env::temp_dir().join(format!("win_cu_mcp_art_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let xlsx_path = dir.join("q4.xlsx");
+    let gen = call_tool(
+        &ctx,
+        203,
+        "desktop_artifact",
+        json!({
+            "action": "generate_xlsx",
+            "output_path": xlsx_path.to_str().unwrap(),
+            "sheet_name": "Q4",
+            "rows": [["Dept", "Note"], ["Sales", "=CMD|'calc'!A0"]]
+        }),
+    );
+    assert_eq!(gen["result"]["isError"], false);
+    let gen_json: Value = serde_json::from_str(first_text(&gen)).unwrap();
+    assert_eq!(gen_json["valid_structure"], true);
+
+    let insp = call_tool(
+        &ctx,
+        204,
+        "desktop_artifact",
+        json!({ "action": "inspect", "path": xlsx_path.to_str().unwrap() }),
+    );
+    assert_eq!(insp["result"]["isError"], false);
+    let insp_json: Value = serde_json::from_str(first_text(&insp)).unwrap();
+    assert_eq!(insp_json["kind"], "xlsx");
+    assert_eq!(insp_json["valid_structure"], true);
+    let _ = std::fs::remove_dir_all(&dir);
 }

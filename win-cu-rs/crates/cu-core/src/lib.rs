@@ -10,12 +10,14 @@
 
 pub mod audit;
 pub mod capture;
+pub mod dialog;
 pub mod dpi;
 pub mod error;
 pub mod events;
 pub mod fault_inject;
 pub mod geometry;
 pub mod hud;
+pub mod ime;
 pub mod input;
 pub mod journal;
 pub mod safety;

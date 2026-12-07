@@ -10,10 +10,19 @@ use cu_adapters::{
     PhotoshopComAdapter, WorkerCallOutcome,
 };
 use cu_core::audit::AuditLog;
+use cu_core::dialog::DialogBroker;
 use cu_core::geometry::{Point, Rect, Space};
+use cu_core::ime::ImeBroker;
 use cu_core::journal::{Channel, WalJournal};
 use cu_core::safety::{PolicyGuard, RiskLevel};
+use cu_engine::artifact::{validate_slide_layout, ArtifactPipeline, SlideLayoutSpec};
+use cu_engine::capability::{CapabilityKind, CapabilityRouter, SemanticOperationKind};
 use cu_engine::txn::{ActionTxnSupervisor, ChannelExecResult, TxnOutcome, TxnRequest};
+
+fn capability_router() -> &'static CapabilityRouter {
+    static ROUTER: OnceLock<CapabilityRouter> = OnceLock::new();
+    ROUTER.get_or_init(CapabilityRouter::with_builtin_profiles)
+}
 use cu_sandbox::api::{ActionOptions, CuaApi};
 use cu_sandbox::runtime::{ScriptRuntime, API_REFERENCE_DOC};
 
@@ -366,6 +375,39 @@ pub fn list_tools() -> Vec<Value> {
                 "return_heatmap": { "type": "boolean", "default": false }
             }),
             &["design_rect", "rendered_rect"],
+        ),
+        tool_def(
+            "desktop_operate",
+            "High-level v2.1 capability router, IME composition guard, and native dialog broker. Routes semantic tasks to the cheapest reliable channel (OfflineFile > COM > Plugin > CDP > UIA > Vision > GUI) without pixel guessing.",
+            json!({
+                "action": { "type": "string", "enum": ["route", "list_profiles", "ime_probe", "detect_dialog"] },
+                "app": { "type": "string" },
+                "operation": { "type": "string", "enum": ["read_artifact", "transform_artifact", "open_document", "edit_document", "export_artifact", "inspect_canvas", "edit_canvas", "inspect_timeline", "edit_timeline", "prepare_draft", "save_draft", "commit_external"] },
+                "available_channels": { "type": "array", "items": { "type": "string" } },
+                "hwnd": { "type": "integer" },
+                "process_name": { "type": "string" },
+                "title_contains": { "type": "string" },
+                "key": { "type": "string" }
+            }),
+            &["action"],
+        ),
+        tool_def(
+            "desktop_artifact",
+            "WAL-supervised offline Office/Document artifact pipeline (CSV/XLSX/DOCX/PPTX/PDF). Generates and validates files offline with formula-injection neutralization, atomic temp-file replacement, and deterministic PPTX layout QA.",
+            json!({
+                "action": { "type": "string", "enum": ["inspect", "generate_xlsx", "generate_docx", "generate_pptx", "sanitize_csv"] },
+                "path": { "type": "string" },
+                "input_path": { "type": "string" },
+                "output_path": { "type": "string" },
+                "sheet_name": { "type": "string" },
+                "title": { "type": "string" },
+                "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
+                "paragraphs": { "type": "array", "items": { "type": "string" } },
+                "slides": { "type": "array", "items": { "type": "object" } },
+                "layout_specs": { "type": "array", "items": { "type": "object" } },
+                "sanitize_formulas": { "type": "boolean", "default": true }
+            }),
+            &["action"],
         ),
     ]
 }
@@ -1065,6 +1107,219 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 }
             }
             Ok(blocks)
+        }
+        "desktop_operate" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .ok_or("missing action")?;
+            match action {
+                "list_profiles" => {
+                    let apps = capability_router().list_apps();
+                    let body = serde_json::to_string_pretty(&json!({
+                        "profiles": apps,
+                        "count": apps.len()
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "route" => {
+                    let app = args
+                        .get("app")
+                        .and_then(|v| v.as_str())
+                        .ok_or("route requires app")?;
+                    let op_val = args.get("operation").ok_or("route requires operation")?;
+                    let op: SemanticOperationKind = serde_json::from_value(op_val.clone())
+                        .map_err(|e| format!("invalid operation: {e}"))?;
+                    let avail: Option<Vec<CapabilityKind>> = match args.get("available_channels") {
+                        Some(v) => Some(
+                            serde_json::from_value(v.clone())
+                                .map_err(|e| format!("invalid available_channels: {e}"))?,
+                        ),
+                        None => None,
+                    };
+                    let decision = capability_router().route(app, op, avail.as_deref())?;
+                    let policy = capability_router()
+                        .profile(app)
+                        .map(|p| p.default_commit_policy);
+                    let body = serde_json::to_string_pretty(&json!({
+                        "decision": decision,
+                        "default_commit_policy": policy
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "ime_probe" => {
+                    let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
+                    let state = ImeBroker::probe_composition(hwnd);
+                    let lang_id = ImeBroker::thread_lang_id(hwnd);
+                    let guard = args
+                        .get("key")
+                        .and_then(|v| v.as_str())
+                        .map(|k| format!("{:?}", ImeBroker::guard_key_commit(&state, k)));
+                    let body = serde_json::to_string_pretty(&json!({
+                        "hwnd": hwnd,
+                        "lang_id_hex": format!("0x{lang_id:04X}"),
+                        "composition": state,
+                        "key_guard": guard
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "detect_dialog" => {
+                    let (hwnd, _) = resolve_window_hwnd(args, api, "detect_dialog")?;
+                    let dlg = DialogBroker::detect_for_owner(hwnd);
+                    let body = serde_json::to_string_pretty(&json!({
+                        "owner_hwnd": hwnd,
+                        "dialog": dlg
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                other => Err(format!("unknown desktop_operate action: {other}")),
+            }
+        }
+        "desktop_artifact" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .ok_or("missing action")?;
+            let req_id = format!("art_{}", cu_engine::benchmark::now_ms());
+            match action {
+                "inspect" => {
+                    let p = args
+                        .get("path")
+                        .and_then(|v| v.as_str())
+                        .ok_or("inspect requires path")?;
+                    let manifest = ArtifactPipeline::inspect(std::path::Path::new(p))?;
+                    let body =
+                        serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "generate_xlsx" => {
+                    let out = args
+                        .get("output_path")
+                        .and_then(|v| v.as_str())
+                        .ok_or("generate_xlsx requires output_path")?;
+                    let sheet = args
+                        .get("sheet_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Sheet1");
+                    let rows: Vec<Vec<String>> = args
+                        .get("rows")
+                        .map(|v| serde_json::from_value(v.clone()))
+                        .transpose()
+                        .map_err(|e| format!("invalid rows: {e}"))?
+                        .unwrap_or_default();
+                    let sanitize = bool_arg(args, "sanitize_formulas", true);
+                    let manifest = ArtifactPipeline::generate_xlsx(
+                        Some(com_txn_supervisor()),
+                        &req_id,
+                        sheet,
+                        &rows,
+                        std::path::Path::new(out),
+                        sanitize,
+                    )?;
+                    let body =
+                        serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "generate_docx" => {
+                    let out = args
+                        .get("output_path")
+                        .and_then(|v| v.as_str())
+                        .ok_or("generate_docx requires output_path")?;
+                    let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                    let paragraphs: Vec<String> = args
+                        .get("paragraphs")
+                        .map(|v| serde_json::from_value(v.clone()))
+                        .transpose()
+                        .map_err(|e| format!("invalid paragraphs: {e}"))?
+                        .unwrap_or_default();
+                    let manifest = ArtifactPipeline::generate_docx(
+                        Some(com_txn_supervisor()),
+                        &req_id,
+                        title,
+                        &paragraphs,
+                        std::path::Path::new(out),
+                    )?;
+                    let body =
+                        serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "generate_pptx" => {
+                    let out = args
+                        .get("output_path")
+                        .and_then(|v| v.as_str())
+                        .ok_or("generate_pptx requires output_path")?;
+                    let slides_arr = args
+                        .get("slides")
+                        .and_then(|v| v.as_array())
+                        .ok_or("generate_pptx requires slides array")?;
+                    let slides: Vec<(String, String)> = slides_arr
+                        .iter()
+                        .map(|s| {
+                            (
+                                s.get("title")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                s.get("body")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                            )
+                        })
+                        .collect();
+                    let mut qa_issues = Vec::new();
+                    if let Some(specs_v) = args.get("layout_specs") {
+                        let specs: Vec<SlideLayoutSpec> =
+                            serde_json::from_value(specs_v.clone())
+                                .map_err(|e| format!("invalid layout_specs: {e}"))?;
+                        for sp in &specs {
+                            qa_issues.extend(validate_slide_layout(sp));
+                        }
+                    }
+                    let manifest = ArtifactPipeline::generate_pptx(
+                        Some(com_txn_supervisor()),
+                        &req_id,
+                        &slides,
+                        std::path::Path::new(out),
+                    )?;
+                    let body = serde_json::to_string_pretty(&json!({
+                        "manifest": manifest,
+                        "qa_issues": qa_issues,
+                        "qa_passed": qa_issues.is_empty()
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "sanitize_csv" => {
+                    let inp = args
+                        .get("input_path")
+                        .and_then(|v| v.as_str())
+                        .ok_or("sanitize_csv requires input_path")?;
+                    let out = args
+                        .get("output_path")
+                        .and_then(|v| v.as_str())
+                        .ok_or("sanitize_csv requires output_path")?;
+                    let sanitize = bool_arg(args, "sanitize_formulas", true);
+                    let (manifest, rows) = ArtifactPipeline::stream_sanitize_csv(
+                        Some(com_txn_supervisor()),
+                        &req_id,
+                        std::path::Path::new(inp),
+                        std::path::Path::new(out),
+                        sanitize,
+                    )?;
+                    let body = serde_json::to_string_pretty(&json!({
+                        "manifest": manifest,
+                        "rows_processed": rows
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                other => Err(format!("unknown desktop_artifact action: {other}")),
+            }
         }
         other => Err(format!("unknown tool: {other}")),
     }

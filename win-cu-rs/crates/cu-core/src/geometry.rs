@@ -1,9 +1,11 @@
 //! Four-space coordinate geometry (`Last`, `Window`, `Desktop`, `Px`).
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{CuError, CuResult};
 
 /// Physical pixel point in virtual desktop screen coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Point {
     pub x: i32,
     pub y: i32,
@@ -16,7 +18,7 @@ impl Point {
 }
 
 /// Normalized `0..=1000` coordinate point relative to a container `Rect`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NormPoint {
     pub x: i32,
     pub y: i32,
@@ -29,7 +31,7 @@ impl NormPoint {
 }
 
 /// Physical pixel rectangle (top-left origin, right/bottom exclusive).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
     pub left: i32,
     pub top: i32,

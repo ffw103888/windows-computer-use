@@ -437,7 +437,7 @@ mod tests {
 
         let list = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, &ctx).unwrap();
         let tools = list.result.unwrap()["tools"].as_array().unwrap().len();
-        assert_eq!(tools, 18);
+        assert_eq!(tools, 20);
 
         let call = handle_line(
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_pick_color","arguments":{"x":10,"y":20,"space":"px"}}}"#,

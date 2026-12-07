@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.1.0] - 2026-12-07
+
+Stage 1 of the Fable 5.2 `v2.1 → v3.0` workflow-optimization roadmap: Unified Capability Layer (`CapabilityRouter` + signed declarative `AppProfile`s), WAL-supervised offline `ArtifactPipeline` (CSV/XLSX/DOCX/PPTX/PDF), Chinese `ImeBroker`, `DialogBroker`, `CommunicationCommitPolicy` (`DraftOnly` default), `SceneGraphSnapshot` v1, and high-level `desktop_operate` / `desktop_artifact` MCP tools.
+
+### Added
+
+- **Unified `CapabilityRouter` & Signed Declarative `AppProfile` (`cu-engine/src/capability.rs`)**: enforces deterministic cost-based channel precedence (`OfflineFile > Com > AppPlugin > ScriptApi > BrowserCdp > Uia > Vision > GuiInput`) across 11 signed built-in profiles spanning Daily Office (`excel`, `word`, `powerpoint`, `wps`, `outlook`, `feishu`), Design (`photoshop`, `figma`), Video (`resolve`, `capcut`), and Content Creation (`xiaohongshu`), with fail-closed tamper & forbidden-capability rejection.
+- **WAL-Supervised Offline `ArtifactPipeline` (`cu-engine/src/artifact.rs`)**: zero-external-dep pure-Rust streaming CSV (100k+ rows in O(1) RAM) + Office/WPS-compatible OOXML `.xlsx`/`.docx`/`.pptx` generation & inspection + PDF validation, mandatory spreadsheet formula-injection sanitization (`=`, `+`, `-`, `@`, `\t`, `\r`), atomic `.tmp -> validate -> replace` writes supervised by `ActionTxnSupervisor`, and deterministic PPTX `SlideLayoutSpec` QA catching text overflow, bounding-box overlaps, safe-margin violations, and undersized fonts.
+- **Chinese `ImeBroker` & `DialogBroker` (`cu-core/src/ime.rs`, `cu-core/src/dialog.rs`)**: live Win32 IMM32 composition-state probing (`ImmGetContext`/`ImmGetCompositionStringW`) blocking accidental `Enter`/`Tab`/`Esc` commits during active CJK composition, plus unified `#32770` / Common Item Dialog classification and path traversal / unapproved-overwrite guards.
+- **`CommunicationCommitPolicy` & `SceneGraphSnapshot` v1 (`cu-engine/src/capability.rs`)**: locks Outlook/IM/Social workflows to `DraftOnly` by default with 60s single-use commit tokens invalidated on any recipient/subject/body/attachment mutation; computes incremental structural scene diffs & `VisualBudgetMode` (`NoImageDeltaOnly` / `TargetedLocalCrops` / `FullKeyframePlusTarget`).
+- **High-Level MCP Tools (`cu-mcp-server/src/tools.rs`)**: added `desktop_operate` and `desktop_artifact` alongside all 18 existing tools (20 tools total, 100% backward compatible).
+
 ## [2.0.0] - 2026-12-07
 
 Major architecture release completing the 6-stage reliability, isolation, browser-bridge, and observability roadmap: frozen `schema_version = 1` WAL / `.cu_trace` / Native Messaging contracts, exhaustive `UnknownEffect` specification, pooled Job-Object COM Workers, stateless Chrome/Edge Native Messaging shim + MV3 OOPIF extension, 3-path pre-encode redaction, and verified SLO gates (**88/88 tests passed, 0 warnings**).

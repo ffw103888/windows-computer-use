@@ -1,7 +1,7 @@
 {
   "name": "win-cu-rs",
   "displayName": "Windows Computer Use (Rust Native)",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Zero-Python, zero-tokio single-binary native Rust Windows desktop automation & UI/Design QA MCP engine (WGC/PrintWindow/DXGI/GDI capture, 32x32 tiled diff, RAII InputGuard, PolicyGuard one-time tokens + clipboard/ExtendScript/UAC guardrails, hash-chained AuditLog, WDA_EXCLUDEFROMCAPTURE HUD, SetWinEventHook, per-HWND UIA + WinRT OCR, ZNCC, Rhai sandbox, LayoutMemory, and Photoshop/CorelDRAW/Office COM adapters).",
   "suggestedPrompts": [
     "列出当前桌面打开的所有窗口并检查是否存在 ADMIN_UIPI_BLOCKED 提权窗口",

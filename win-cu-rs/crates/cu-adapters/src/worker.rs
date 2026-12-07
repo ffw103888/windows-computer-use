@@ -16,11 +16,11 @@
 //! - **Circuit breaker**: 3 crashes within 5 minutes transitions an app worker to `Degraded` for
 //!   10 minutes instead of crash-looping.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -53,6 +53,8 @@ use crate::{AdapterError, AppAdapter, CorelDrawComAdapter, OfficeComAdapter, Pho
 
 const WORKER_MEMORY_LIMIT_BYTES: usize = 2 * 1024 * 1024 * 1024; // 2 GB
 const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(2);
+const DEFAULT_IDLE_EVICT: Duration = Duration::from_secs(5 * 60);
+const MAX_POOLED_WORKERS: usize = 4;
 const CIRCUIT_WINDOW: Duration = Duration::from_secs(5 * 60);
 const CIRCUIT_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const CIRCUIT_MAX_CRASHES: usize = 3;
@@ -84,6 +86,15 @@ impl ComApp {
             "excel" => Some(ComApp::Excel),
             "word" => Some(ComApp::Word),
             _ => None,
+        }
+    }
+
+    pub fn process_name(self) -> &'static str {
+        match self {
+            ComApp::Photoshop => "photoshop.exe",
+            ComApp::CorelDraw => "coreldrw.exe",
+            ComApp::Excel => "excel.exe",
+            ComApp::Word => "winword.exe",
         }
     }
 }
@@ -597,6 +608,159 @@ impl Drop for ComWorkerClient {
     }
 }
 
+struct PooledWorker {
+    client: ComWorkerClient,
+    last_used: Instant,
+}
+
+/// Pooled per-application COM Worker manager (`v1.7.0`):
+/// - At most 1 isolated Job-Object worker per `ComApp` (`Photoshop`, `CorelDraw`, `Excel`, `Word`)
+/// - Global cap of `MAX_POOLED_WORKERS` (4) + automatic 5-minute idle eviction
+/// - Per-app [`WorkerCircuitBreaker`] (3 crashes / 5 min -> 10 min `DegradedCooldown`)
+pub struct ComWorkerManager {
+    worker_exe: PathBuf,
+    workers: Mutex<HashMap<ComApp, PooledWorker>>,
+    breakers: Mutex<HashMap<ComApp, Arc<WorkerCircuitBreaker>>>,
+    idle_evict: Duration,
+    cancel_grace: Duration,
+}
+
+impl ComWorkerManager {
+    pub fn new(worker_exe: PathBuf) -> Self {
+        Self {
+            worker_exe,
+            workers: Mutex::new(HashMap::new()),
+            breakers: Mutex::new(HashMap::new()),
+            idle_evict: DEFAULT_IDLE_EVICT,
+            cancel_grace: DEFAULT_CANCEL_GRACE,
+        }
+    }
+
+    pub fn with_idle_evict(mut self, idle: Duration) -> Self {
+        self.idle_evict = idle;
+        self
+    }
+
+    pub fn with_cancel_grace(mut self, grace: Duration) -> Self {
+        self.cancel_grace = grace;
+        self
+    }
+
+    fn breaker_for(&self, app: ComApp) -> Arc<WorkerCircuitBreaker> {
+        let mut map = self.breakers.lock();
+        Arc::clone(
+            map.entry(app)
+                .or_insert_with(|| Arc::new(WorkerCircuitBreaker::new())),
+        )
+    }
+
+    /// Evict workers idle longer than `idle_evict` or already dead. Returns number evicted.
+    pub fn evict_idle(&self) -> usize {
+        let now = Instant::now();
+        let mut pool = self.workers.lock();
+        let stale: Vec<ComApp> = pool
+            .iter()
+            .filter(|(_, w)| {
+                !w.client.is_alive() || now.duration_since(w.last_used) >= self.idle_evict
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        let n = stale.len();
+        for app in stale {
+            pool.remove(&app);
+        }
+        n
+    }
+
+    pub fn active_worker_count(&self) -> usize {
+        self.workers.lock().len()
+    }
+
+    /// Execute a COM script inside the dedicated Job-Object worker for `app`.
+    /// Returns `(outcome, worker_pid)`.
+    pub fn call_app(
+        &self,
+        app: ComApp,
+        txn_id: u64,
+        script: &str,
+        timeout: Duration,
+    ) -> (WorkerCallOutcome, Option<u32>) {
+        self.evict_idle();
+        let breaker = self.breaker_for(app);
+        if breaker.is_degraded() {
+            return (
+                WorkerCallOutcome::DegradedCooldown(format!(
+                    "COM worker {:?} in 10m DegradedCooldown after repeated crashes",
+                    app
+                )),
+                None,
+            );
+        }
+
+        let mut pool = self.workers.lock();
+        // Enforce pool cap by evicting LRU if needed.
+        if !pool.contains_key(&app) && pool.len() >= MAX_POOLED_WORKERS {
+            if let Some(oldest_app) = pool
+                .iter()
+                .min_by_key(|(_, w)| w.last_used)
+                .map(|(k, _)| *k)
+            {
+                pool.remove(&oldest_app);
+            }
+        }
+
+        if !pool.contains_key(&app) {
+            match ComWorkerClient::spawn(&self.worker_exe, app) {
+                Ok(client) => {
+                    pool.insert(
+                        app,
+                        PooledWorker {
+                            client: client.with_cancel_grace(self.cancel_grace),
+                            last_used: Instant::now(),
+                        },
+                    );
+                }
+                Err(e) => {
+                    breaker.record_crash();
+                    return (
+                        WorkerCallOutcome::ChannelDied {
+                            txn_id,
+                            started: false,
+                            detail: format!("failed to spawn {:?} worker: {e}", app),
+                        },
+                        None,
+                    );
+                }
+            }
+        }
+
+        let Some(entry) = pool.get_mut(&app) else {
+            return (
+                WorkerCallOutcome::ChannelDied {
+                    txn_id,
+                    started: false,
+                    detail: "worker vanished from pool".into(),
+                },
+                None,
+            );
+        };
+        let pid = entry.client.pid();
+        entry.last_used = Instant::now();
+        let outcome = entry.client.call(txn_id, script, timeout);
+        entry.last_used = Instant::now();
+
+        match &outcome {
+            WorkerCallOutcome::KilledAfterStart { .. } | WorkerCallOutcome::ChannelDied { .. } => {
+                breaker.record_crash();
+                pool.remove(&app);
+            }
+            _ => {}
+        }
+
+        (outcome, Some(pid))
+    }
+}
+
 /// Entrypoint executed inside `win-cu-mcp.exe --com-worker --app <app> --parent-pid <pid> --session-nonce <nonce>`.
 pub fn run_com_worker_loop(app: ComApp, parent_pid: u32, expected_nonce: &str) -> i32 {
     // Never show blocking Windows Error Reporting dialogs if a COM extension crashes.
@@ -666,6 +830,16 @@ pub fn run_com_worker_loop(app: ComApp, parent_pid: u32, expected_nonce: &str) -
             } => {
                 // Emit at-most-once Started receipt BEFORE touching COM.
                 emit(&WorkerEvent::Started { txn_id });
+
+                // Debug/test-only fault injection hook (compiled out completely in release builds).
+                #[cfg(any(debug_assertions, test))]
+                if let Some(ms) = std::env::var("WIN_CU_INJECT_WORKER_HANG_MS")
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .filter(|&v| v > 0)
+                {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
 
                 // Built-in deterministic test hook for subprocess hang/kill verification.
                 if let Some(ms_str) = script.strip_prefix("__WIN_CU_TEST_SLEEP_MS__:") {

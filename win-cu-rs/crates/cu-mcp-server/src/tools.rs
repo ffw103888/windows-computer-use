@@ -5,15 +5,55 @@ use std::sync::{Arc, OnceLock};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 
-use cu_adapters::{AppAdapter, CorelDrawComAdapter, OfficeComAdapter, PhotoshopComAdapter};
+use cu_adapters::{
+    AppAdapter, ComApp, ComWorkerManager, CorelDrawComAdapter, OfficeComAdapter,
+    PhotoshopComAdapter, WorkerCallOutcome,
+};
+use cu_core::audit::AuditLog;
 use cu_core::geometry::{Point, Rect, Space};
-use cu_core::safety::PolicyGuard;
+use cu_core::journal::{Channel, WalJournal};
+use cu_core::safety::{PolicyGuard, RiskLevel};
+use cu_engine::txn::{ActionTxnSupervisor, ChannelExecResult, TxnOutcome, TxnRequest};
 use cu_sandbox::api::{ActionOptions, CuaApi};
 use cu_sandbox::runtime::{ScriptRuntime, API_REFERENCE_DOC};
 
 fn app_script_policy() -> &'static PolicyGuard {
     static POLICY: OnceLock<PolicyGuard> = OnceLock::new();
     POLICY.get_or_init(PolicyGuard::new)
+}
+
+fn com_worker_manager() -> &'static ComWorkerManager {
+    static MGR: OnceLock<ComWorkerManager> = OnceLock::new();
+    MGR.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap_or_else(|_| "win-cu-mcp.exe".into());
+        ComWorkerManager::new(exe)
+    })
+}
+
+fn com_txn_supervisor() -> &'static ActionTxnSupervisor {
+    static SUP: OnceLock<ActionTxnSupervisor> = OnceLock::new();
+    SUP.get_or_init(|| {
+        let wal = std::env::var_os("LOCALAPPDATA")
+            .map(|p| {
+                std::path::PathBuf::from(p)
+                    .join("win-cu-rs")
+                    .join("com_txn.wal.jsonl")
+            })
+            .and_then(|p| WalJournal::open(&p).ok())
+            .map(Arc::new);
+        let audit = Arc::new(AuditLog::new());
+        let sup = ActionTxnSupervisor::new(wal, audit);
+        let _ = sup.recover();
+        sup
+    })
+}
+
+fn current_exe_supports_com_worker() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
+        .map(|n| n.starts_with("win-cu-mcp"))
+        .unwrap_or(false)
 }
 
 use crate::protocol::Content;
@@ -807,16 +847,16 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
             if script.trim().is_empty() {
                 return Err("script must not be empty or whitespace".into());
             }
-            let adapter: Box<dyn AppAdapter> = match app.as_str() {
-                "photoshop" => Box::new(PhotoshopComAdapter::new()),
-                "coreldraw" => Box::new(CorelDrawComAdapter::new()),
-                "excel" => Box::new(OfficeComAdapter::excel()),
-                "word" => Box::new(OfficeComAdapter::word()),
-                _ => {
-                    return Err(format!(
-                        "unsupported app {app:?}; supported: \"photoshop\", \"coreldraw\", \"excel\", \"word\""
-                    ));
-                }
+            let com_app = ComApp::parse(&app).ok_or_else(|| {
+                format!(
+                    "unsupported app {app:?}; supported: \"photoshop\", \"coreldraw\", \"excel\", \"word\""
+                )
+            })?;
+            let adapter_name = match com_app {
+                ComApp::Photoshop => "photoshop_com",
+                ComApp::CorelDraw => "coreldraw_com",
+                ComApp::Excel => "excel_com",
+                ComApp::Word => "word_com",
             };
             let script_chars = script.chars().count();
             if bool_arg(args, "dry_run", false) {
@@ -824,7 +864,8 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                     "ok": true,
                     "dry_run": true,
                     "app": app,
-                    "adapter": adapter.name(),
+                    "adapter": adapter_name,
+                    "worker_isolated": !bool_arg(args, "in_process", false),
                     "script": script,
                     "script_chars": script_chars,
                     "com_invoked": false,
@@ -846,17 +887,147 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                         .unwrap_or("NONE_ALWAYS_BLOCK")
                 ));
             }
-            let result = adapter.run_script(script).map_err(|e| e.to_string())?;
-            let body = serde_json::to_string_pretty(&json!({
-                "ok": true,
-                "dry_run": false,
-                "app": app,
-                "adapter": adapter.name(),
-                "script_chars": script_chars,
-                "result": result
-            }))
-            .map_err(|e| e.to_string())?;
-            Ok(vec![Content::text(body)])
+
+            let timeout_ms = args
+                .get("timeout_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(15_000)
+                .clamp(500, 120_000);
+            let use_worker =
+                !bool_arg(args, "in_process", false) && current_exe_supports_com_worker();
+            let channel = match com_app {
+                ComApp::Photoshop => Channel::ComWorkerPhotoshop,
+                ComApp::CorelDraw => Channel::ComWorkerCorelDraw,
+                ComApp::Excel => Channel::ComWorkerExcel,
+                ComApp::Word => Channel::ComWorkerWord,
+            };
+            let request_id = args
+                .get("request_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("com_{}", cu_engine::benchmark::now_ms()));
+
+            let mut worker_pid: Option<u32> = None;
+            let mut result_str: Option<String> = None;
+            let mut exec_err: Option<String> = None;
+
+            let outcome = com_txn_supervisor().execute(
+                TxnRequest {
+                    request_id,
+                    step_index: 0,
+                    action_hash: format!("com:{}:{script_chars}", com_app.as_str()),
+                    precondition_hash: format!("app:{}", com_app.process_name()),
+                    target_hwnd: 0,
+                    channel,
+                    risk: RiskLevel::High,
+                    deadline_ms: timeout_ms,
+                    redacted_summary: format!("com_script app={} chars={script_chars}", com_app.as_str()),
+                },
+                |txn_id| {
+                    if use_worker {
+                        let (w_out, pid) = com_worker_manager().call_app(
+                            com_app,
+                            txn_id,
+                            script,
+                            std::time::Duration::from_millis(timeout_ms),
+                        );
+                        worker_pid = pid;
+                        match w_out {
+                            WorkerCallOutcome::Completed(val) => {
+                                result_str = Some(val);
+                                ChannelExecResult::Executed {
+                                    evidence_ids: vec![txn_id],
+                                    unexpected_modal: None,
+                                }
+                            }
+                            WorkerCallOutcome::AdapterFailed(e) => {
+                                exec_err = Some(e.clone());
+                                ChannelExecResult::TransientError { detail: e }
+                            }
+                            WorkerCallOutcome::SafeRetryableTimeout => {
+                                exec_err = Some("worker timed out before Started receipt (safe retryable)".into());
+                                ChannelExecResult::TransientError {
+                                    detail: "safe_retryable_timeout".into(),
+                                }
+                            }
+                            WorkerCallOutcome::DegradedCooldown(msg) => {
+                                exec_err = Some(msg.clone());
+                                ChannelExecResult::TransientError { detail: msg }
+                            }
+                            WorkerCallOutcome::KilledAfterStart { forensic, .. } => {
+                                // Post-kill forensic window & modal check (never touches user app).
+                                let app_wins = api
+                                    .windows(Some(com_app.process_name()), None)
+                                    .unwrap_or_default();
+                                let modal = app_wins
+                                    .first()
+                                    .and_then(|w| api.detect_modal(w.hwnd).ok().flatten());
+                                ChannelExecResult::ChannelDied {
+                                    detail: format!(
+                                        "{forensic}; post_kill_forensic: app_windows={}, modal_hwnd={modal:?}",
+                                        app_wins.len()
+                                    ),
+                                }
+                            }
+                            WorkerCallOutcome::ChannelDied { detail, .. } => {
+                                ChannelExecResult::ChannelDied { detail }
+                            }
+                        }
+                    } else {
+                        let adapter: Box<dyn AppAdapter> = match com_app {
+                            ComApp::Photoshop => Box::new(PhotoshopComAdapter::new()),
+                            ComApp::CorelDraw => Box::new(CorelDrawComAdapter::new()),
+                            ComApp::Excel => Box::new(OfficeComAdapter::excel()),
+                            ComApp::Word => Box::new(OfficeComAdapter::word()),
+                        };
+                        match adapter.run_script(script) {
+                            Ok(val) => {
+                                result_str = Some(val);
+                                ChannelExecResult::Executed {
+                                    evidence_ids: vec![txn_id],
+                                    unexpected_modal: None,
+                                }
+                            }
+                            Err(e) => {
+                                let s = e.to_string();
+                                exec_err = Some(s.clone());
+                                ChannelExecResult::TransientError { detail: s }
+                            }
+                        }
+                    }
+                },
+            );
+
+            match outcome {
+                TxnOutcome::Committed {
+                    txn_id, audit_head, ..
+                } => {
+                    let body = serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "dry_run": false,
+                        "app": app,
+                        "adapter": adapter_name,
+                        "worker_isolated": use_worker,
+                        "worker_pid": worker_pid,
+                        "txn_id": txn_id,
+                        "audit_head": audit_head,
+                        "script_chars": script_chars,
+                        "result": result_str.unwrap_or_default()
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                TxnOutcome::UnknownEffect {
+                    txn_id,
+                    reason,
+                    audit_head,
+                    ..
+                } => Err(format!(
+                    "UNKNOWN_EFFECT (txn_id={txn_id}, audit_head={audit_head}): {reason}"
+                )),
+                TxnOutcome::FailedTransient { reason, .. } => Err(exec_err.unwrap_or(reason)),
+                other => Err(format!("COM transaction aborted: {other:?}")),
+            }
         }
         "desktop_reset" => {
             let msg = ctx.runtime.lock().reset();

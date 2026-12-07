@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "P0 core primitives for win-cu-rs: 4-space geometry, DPI V2, DWM window governance, RAII InputGuard, and DXGI/WGC/GDI capture chain."
 
+[features]
+default = []
+fault-injection = []
+
 [dependencies]
 thiserror.workspace = true
 tracing.workspace = true

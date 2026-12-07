@@ -13,6 +13,7 @@ pub mod capture;
 pub mod dpi;
 pub mod error;
 pub mod events;
+pub mod fault_inject;
 pub mod geometry;
 pub mod hud;
 pub mod input;

@@ -274,3 +274,72 @@ fn com_worker_subprocess_ping_and_job_object_kill_on_hang() {
         "hung worker must be terminated cleanly via Job Object"
     );
 }
+
+#[test]
+fn com_worker_manager_pools_multiple_apps_recovers_fast_and_trips_circuit_breaker() {
+    use cu_adapters::{ComApp, ComWorkerManager, WorkerCallOutcome};
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_win-cu-mcp"));
+    let mgr = ComWorkerManager::new(exe).with_cancel_grace(Duration::from_millis(80));
+
+    // Verify independent pooled workers for Excel and Word do not interfere.
+    let (excel_out, excel_pid) = mgr.call_app(
+        ComApp::Excel,
+        1,
+        "__WIN_CU_TEST_SLEEP_MS__:10",
+        Duration::from_secs(2),
+    );
+    assert_eq!(excel_out, WorkerCallOutcome::Completed("slept_10ms".into()));
+    assert!(excel_pid.is_some());
+
+    let (word_out, word_pid) = mgr.call_app(
+        ComApp::Word,
+        2,
+        "__WIN_CU_TEST_SLEEP_MS__:10",
+        Duration::from_secs(2),
+    );
+    assert_eq!(word_out, WorkerCallOutcome::Completed("slept_10ms".into()));
+    assert_ne!(excel_pid, word_pid);
+    assert_eq!(mgr.active_worker_count(), 2);
+
+    // 3 consecutive hangs on CorelDraw must trip its breaker into DegradedCooldown without affecting Excel/Word,
+    // and each worker respawn must be well under Fable 5.2's <= 2s SLO!
+    for i in 0..3u64 {
+        let t0 = Instant::now();
+        let (out, _) = mgr.call_app(
+            ComApp::CorelDraw,
+            10 + i,
+            "__WIN_CU_TEST_SLEEP_MS__:10000",
+            Duration::from_millis(80),
+        );
+        assert!(matches!(out, WorkerCallOutcome::KilledAfterStart { .. }));
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "hang->kill->evict exceeded 2s SLO: {:?}",
+            t0.elapsed()
+        );
+    }
+
+    let (degraded_out, pid) = mgr.call_app(
+        ComApp::CorelDraw,
+        99,
+        "__WIN_CU_TEST_SLEEP_MS__:10",
+        Duration::from_secs(2),
+    );
+    assert!(matches!(
+        degraded_out,
+        WorkerCallOutcome::DegradedCooldown(_)
+    ));
+    assert!(pid.is_none());
+
+    // Excel worker remains healthy and unaffected by CorelDraw degradation.
+    let (excel_ok, _) = mgr.call_app(
+        ComApp::Excel,
+        100,
+        "__WIN_CU_TEST_SLEEP_MS__:5",
+        Duration::from_secs(2),
+    );
+    assert_eq!(excel_ok, WorkerCallOutcome::Completed("slept_5ms".into()));
+}

@@ -75,36 +75,60 @@ impl InputGuardInner {
         if self.poisoned.load(Ordering::SeqCst) {
             return Err(CuError::GuardPoisoned);
         }
-        // Push before sending so Drop/release_all can still clean up on partial SendInput failure.
-        self.held.lock().push(key);
-        if let Err(e) = self.backend.send_down(key) {
-            let mut held = self.held.lock();
-            if let Some(pos) = held.iter().rposition(|k| *k == key) {
-                held.remove(pos);
-            }
-            return Err(e);
+        // Hold the lock across send_down + push so concurrent release_all() cannot clear the
+        // vec before send_down completes and leave an untracked stuck key.
+        let mut held = self.held.lock();
+        if self.emergency.load(Ordering::SeqCst) {
+            return Err(CuError::EmergencyStop("emergency flag set".into()));
         }
+        self.backend.send_down(key)?;
+        held.push(key);
         Ok(())
     }
 
     fn release(&self, key: HeldKey) {
-        let mut held = self.held.lock();
-        if let Some(pos) = held.iter().rposition(|k| *k == key) {
-            held.remove(pos);
-            if self.backend.send_up(key).is_err() {
-                self.poisoned.store(true, Ordering::SeqCst);
+        // Remove under lock, drop lock before SendInput so hooks/kill-switches never deadlock.
+        let removed = {
+            let mut held = self.held.lock();
+            if let Some(pos) = held.iter().rposition(|k| *k == key) {
+                held.remove(pos);
+                true
+            } else {
+                false
             }
+        };
+        if removed && self.backend.send_up(key).is_err() {
+            // Re-record the unreleased key so a subsequent release_all() can retry cleanup.
+            self.held.lock().push(key);
+            self.poisoned.store(true, Ordering::SeqCst);
         }
     }
 
     fn release_all(&self) -> usize {
-        let mut held = self.held.lock();
+        // Drain in LIFO order under lock, then send key-up events outside the lock.
+        let to_release: Vec<HeldKey> = {
+            let mut held = self.held.lock();
+            let mut v = Vec::with_capacity(held.len());
+            while let Some(k) = held.pop() {
+                v.push(k);
+            }
+            v
+        };
         let mut released = 0usize;
-        while let Some(key) = held.pop() {
+        let mut failed = Vec::new();
+        for key in to_release {
             if self.backend.send_up(key).is_ok() {
                 released += 1;
             } else {
+                failed.push(key);
                 self.poisoned.store(true, Ordering::SeqCst);
+            }
+        }
+        if !failed.is_empty() {
+            // Preserve failed keys in original stack order for future retry/diagnostics.
+            let mut held = self.held.lock();
+            for key in failed.into_iter().rev() {
+                held.push(key);
             }
         }
         released

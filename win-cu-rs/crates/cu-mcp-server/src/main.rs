@@ -29,6 +29,15 @@ fn main() {
     };
 
     let api: Arc<dyn CuaApi> = Arc::new(engine);
+
+    // Install a panic hook so abnormal termination never leaves modifier keys stuck.
+    let api_for_panic = Arc::clone(&api);
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = api_for_panic.release_held();
+        prev_hook(info);
+    }));
+
     let runtime: Box<dyn ScriptRuntime> = Box::new(RhaiRuntime::new(Arc::clone(&api)));
     let ctx = ToolContext {
         api,
@@ -37,7 +46,7 @@ fn main() {
 
     let stdin = io::BufReader::new(io::stdin());
     let stdout = io::stdout();
-    if let Err(err) = run_stdio(stdin, stdout.lock(), &ctx) {
+    if let Err(err) = run_stdio(stdin, stdout, &ctx) {
         tracing::error!(error = %err, "stdio loop terminated with error");
         std::process::exit(1);
     }

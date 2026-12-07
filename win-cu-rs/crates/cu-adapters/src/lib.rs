@@ -33,6 +33,11 @@ pub enum AdapterError {
     /// (for example when Photoshop displays an unexpected modal dialog).
     #[error("adapter call timed out after {0:?}")]
     Timeout(std::time::Duration),
+
+    /// A previous out-of-process COM call is still in flight on the persistent STA worker
+    /// (for example after a timeout). New calls are rejected to prevent duplicate execution.
+    #[error("adapter busy: {0}")]
+    Busy(String),
 }
 
 /// Common interface implemented by application-specific semantic adapters.

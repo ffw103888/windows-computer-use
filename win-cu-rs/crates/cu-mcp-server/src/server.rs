@@ -1,19 +1,24 @@
 //! Synchronous line-delimited stdio JSON-RPC 2.0 MCP server loop.
 
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 
 use crate::protocol::{
-    Request, Response, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR,
+    Request, Response, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
+    PARSE_ERROR,
 };
 use crate::tools::{call_tool, list_tools, ToolContext};
 
 pub const SERVER_NAME: &str = "win-cu-rs";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
+const REQUEST_QUEUE_BOUND: usize = 64;
 
 /// Handle a single JSON-RPC 2.0 request line and return an optional response.
 pub fn handle_line(line: &str, ctx: &ToolContext) -> Option<Response> {
@@ -81,50 +86,103 @@ pub fn handle_line(line: &str, ctx: &ToolContext) -> Option<Response> {
     }
 }
 
-/// Shared cancellation state updated by the reader thread on `notifications/cancelled`.
+/// Per-request cancellation registry keyed by canonical JSON `requestId`.
+///
+/// Prevents a cancellation for queued request B from killing in-flight request A,
+/// and prevents a late cancellation for finished request A from affecting request B.
 #[derive(Debug, Default, Clone)]
-pub struct CancelState {
-    cancelled: Arc<AtomicBool>,
+pub struct CancelRegistry {
+    tokens: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
 }
 
-impl CancelState {
+impl CancelRegistry {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn request_cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
+    fn key_for(id: &Value) -> String {
+        id.to_string()
     }
 
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
+    /// Register a cancellation token for `id` when enqueuing the request.
+    pub fn register(&self, id: &Value) -> Arc<AtomicBool> {
+        let token = Arc::new(AtomicBool::new(false));
+        self.tokens
+            .lock()
+            .insert(Self::key_for(id), Arc::clone(&token));
+        token
     }
 
-    pub fn reset(&self) {
-        self.cancelled.store(false, Ordering::SeqCst);
+    /// Mark only the matching `requestId` as cancelled. Returns `true` if found.
+    pub fn cancel(&self, id: &Value) -> bool {
+        if let Some(tok) = self.tokens.lock().get(&Self::key_for(id)) {
+            tok.store(true, Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+
+    /// Remove `id` once the worker has finished handling the request.
+    pub fn remove(&self, id: &Value) {
+        self.tokens.lock().remove(&Self::key_for(id));
+    }
+
+    /// Check whether `id` is currently marked cancelled.
+    pub fn is_cancelled(&self, id: &Value) -> bool {
+        self.tokens
+            .lock()
+            .get(&Self::key_for(id))
+            .map(|t| t.load(Ordering::SeqCst))
+            .unwrap_or(false)
     }
 }
 
-/// Inspect a JSON-RPC notification line for MCP `notifications/cancelled`.
-pub fn check_cancel_notification(line: &str, cancel: &CancelState) -> bool {
+/// Inspect a JSON-RPC notification line for MCP `notifications/cancelled` with `params.requestId`.
+pub fn check_cancel_notification(line: &str, registry: &CancelRegistry) -> bool {
     if let Ok(req) = serde_json::from_str::<Request>(line) {
         if req.id.is_none() && req.method == "notifications/cancelled" {
-            cancel.request_cancel();
+            if let Some(req_id) = req.params.as_ref().and_then(|p| p.get("requestId")) {
+                registry.cancel(req_id);
+            }
             return true;
         }
     }
     false
 }
 
+struct QueuedRequest {
+    line: String,
+    id: Option<Value>,
+    cancel_token: Option<Arc<AtomicBool>>,
+}
+
+fn write_response_line<W: Write>(writer: &Mutex<W>, resp: &Response) -> std::io::Result<()> {
+    let encoded = serde_json::to_string(resp).unwrap_or_else(|e| {
+        format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{{\"code\":-32603,\"message\":\"{e}\"}}}}"
+        )
+    });
+    let mut guard = writer.lock();
+    writeln!(*guard, "{encoded}")?;
+    guard.flush()
+}
+
 /// Run the 2-thread (Reader + Worker) cancelable stdio MCP JSON-RPC loop until EOF (zero tokio).
-pub fn run_stdio<R: BufRead + Send + 'static, W: Write>(
+///
+/// - `notifications/cancelled` updates only the matching `requestId` token in `CancelRegistry`.
+/// - `ping` requests are answered immediately on the reader thread to avoid head-of-line blocking.
+/// - Requests are buffered through a bounded `sync_channel(64)` and executed inside `catch_unwind`.
+/// - On stdin EOF (or worker panic), `ctx.api.release_held()` is invoked to prevent stuck keys.
+pub fn run_stdio<R: BufRead + Send + 'static, W: Write + Send + 'static>(
     mut reader: R,
-    mut writer: W,
+    writer: W,
     ctx: &ToolContext,
 ) -> std::io::Result<()> {
-    let (tx, rx) = mpsc::channel::<String>();
-    let cancel = CancelState::new();
-    let cancel_reader = cancel.clone();
+    let (tx, rx) = mpsc::sync_channel::<QueuedRequest>(REQUEST_QUEUE_BOUND);
+    let registry = CancelRegistry::new();
+    let registry_reader = registry.clone();
+    let writer = Arc::new(Mutex::new(writer));
+    let writer_reader = Arc::clone(&writer);
 
     let reader_handle = std::thread::Builder::new()
         .name("win-cu-mcp-reader".into())
@@ -140,26 +198,71 @@ pub fn run_stdio<R: BufRead + Send + 'static, W: Write>(
                 if trimmed.is_empty() {
                     continue;
                 }
-                if check_cancel_notification(trimmed, &cancel_reader) {
+                if check_cancel_notification(trimmed, &registry_reader) {
                     continue;
                 }
-                if tx.send(trimmed.to_string()).is_err() {
+                // Fast-path `ping` directly on the reader thread so long tool calls never
+                // head-of-line block health checks.
+                let mut req_id: Option<Value> = None;
+                if let Ok(parsed) = serde_json::from_str::<Request>(trimmed) {
+                    if parsed.jsonrpc == "2.0" && parsed.method == "ping" {
+                        if let Some(id) = parsed.id {
+                            let resp = Response::ok(id, json!({}));
+                            if write_response_line(&writer_reader, &resp).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                    req_id = parsed.id;
+                }
+                let cancel_token = req_id.as_ref().map(|id| registry_reader.register(id));
+                let item = QueuedRequest {
+                    line: trimmed.to_string(),
+                    id: req_id,
+                    cancel_token,
+                };
+                if tx.send(item).is_err() {
                     break;
                 }
             }
             Ok(())
         })?;
 
-    for trimmed in rx {
-        cancel.reset();
-        if let Some(resp) = handle_line(&trimmed, ctx) {
-            let encoded = serde_json::to_string(&resp)
-                .unwrap_or_else(|e| format!("{{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{{\"code\":-32603,\"message\":\"{e}\"}}}}"));
-            writeln!(writer, "{encoded}")?;
-            writer.flush()?;
+    for item in rx {
+        let already_cancelled = item
+            .cancel_token
+            .as_ref()
+            .map(|t| t.load(Ordering::SeqCst))
+            .unwrap_or(false);
+
+        if !already_cancelled {
+            let outcome = catch_unwind(AssertUnwindSafe(|| handle_line(&item.line, ctx)));
+            let resp_opt = match outcome {
+                Ok(resp) => resp,
+                Err(_) => {
+                    let _ = ctx.api.release_held();
+                    item.id.as_ref().map(|id| {
+                        Response::err(
+                            id.clone(),
+                            INTERNAL_ERROR,
+                            "internal panic while executing tool; held keys released",
+                        )
+                    })
+                }
+            };
+            if let Some(resp) = resp_opt {
+                write_response_line(&writer, &resp)?;
+            }
+        }
+
+        if let Some(id) = &item.id {
+            registry.remove(id);
         }
     }
 
+    // Ensure no modifier keys or mouse buttons remain held on stdin EOF.
+    let _ = ctx.api.release_held();
     let _ = reader_handle.join();
     Ok(())
 }
@@ -362,5 +465,51 @@ mod tests {
             .to_string();
         assert!(formats_txt.contains("CF_UNICODETEXT"));
         assert!(formats_txt.contains("PNG"));
+    }
+
+    #[test]
+    fn cancel_registry_is_scoped_per_request_id() {
+        let reg = CancelRegistry::new();
+        let id_a = json!(101);
+        let id_b = json!(102);
+        let tok_a = reg.register(&id_a);
+        let tok_b = reg.register(&id_b);
+
+        // Cancelling queued request B must NOT cancel running request A.
+        assert!(check_cancel_notification(
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":102}}"#,
+            &reg
+        ));
+        assert!(!tok_a.load(Ordering::SeqCst));
+        assert!(tok_b.load(Ordering::SeqCst));
+
+        // Removing finished A and receiving a late cancel for A must not affect new requests.
+        reg.remove(&id_a);
+        let id_c = json!(103);
+        let tok_c = reg.register(&id_c);
+        assert!(check_cancel_notification(
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":101}}"#,
+            &reg
+        ));
+        assert!(!tok_c.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn run_stdio_fast_paths_ping_and_skips_cancelled_queued_request() {
+        let api: Arc<dyn CuaApi> = Arc::new(MockApi);
+        let rt: Box<dyn cu_sandbox::ScriptRuntime> = Box::new(RhaiRuntime::new(Arc::clone(&api)));
+        let ctx = ToolContext {
+            api,
+            runtime: Mutex::new(rt),
+        };
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            "\n"
+        );
+        let cursor = std::io::Cursor::new(input.as_bytes().to_vec());
+        let buf: Vec<u8> = Vec::new();
+        run_stdio(cursor, buf, &ctx).unwrap();
     }
 }

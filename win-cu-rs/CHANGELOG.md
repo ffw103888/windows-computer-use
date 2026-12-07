@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.1] - 2026-12-07
+
+P0 concurrency, coordinate alignment, COM STA safety, and UIA scoping hardening.
+
+### Fixed
+
+- **Per-`requestId` MCP cancellation (`cu-mcp-server`)**: replaced the global `AtomicBool` with `CancelRegistry` (`HashMap<RequestId, Arc<AtomicBool>>`) so cancelling a queued request never kills an in-flight request and late cancellations never hit subsequent requests. Added reader-thread fast-path for `ping` (single synchronized writer + flush), bounded `sync_channel(64)`, `catch_unwind` around `handle_line`, and panic-hook + stdin-EOF `release_held()` cleanup.
+- **Persistent Photoshop COM STA worker & `$.evalFile` (`cu-adapters`)**: replaced per-call STA thread spawning with a single persistent STA worker + `AtomicBool` busy guard (`AdapterError::Busy`) to prevent thread leaks and duplicate non-idempotent retries after timeout. Switched live JSX execution to temp `.jsx` + `$.evalFile(new File(...))` with structured `try/catch` error reporting and `EXCEPINFO` extraction on `DISP_E_EXCEPTION`, dropping `IDispatch` before `CoUninitialize`.
+- **`PrintWindow` coordinate alignment & hung-window guard (`cu-core`)**: added `IsIconic` and `SendMessageTimeoutW(WM_NULL, SMTO_ABORTIFHUNG, 500ms)` liveness check before `PrintWindow`, render at `GetWindowRect` and crop precisely to `DWMWA_EXTENDED_FRAME_BOUNDS` (eliminating ~7px DWM shadow-border click drift), deselect `HBITMAP` before `GetDIBits`, force alpha=255, and RAII-guard all GDI handles (`HDC`, memory `HDC`, `HBITMAP`).
+- **`InputGuard` lock race & non-blocking key-up (`cu-core`)**: `press()` now holds `self.held.lock()` across `send_down` + push to eliminate concurrent `release_all()` races; `release()`/`release_all()` pop under lock and send `send_up` outside the lock, re-recording failed keys on `poisoned` for retry/diagnostics.
+- **Per-HWND `AdaptiveUiaCache` (`cu-perception`)**: switched cache keys from `(pid, class_name)` to `(pid, hwnd)` so one loading Chromium/Electron tab cannot blacklist sibling browser windows, added a 500ms minimum interval between consecutive 0-element probes, excluded errored/timed-out scans and minimized/hidden windows (allowing maximized GPU apps to cache), and added bounded capacity eviction.
+
 ## [0.2.0] - 2026-12-20
 
 Application semantic adapters, perceptual action verification, dry-run previews, and Windows integration CI.

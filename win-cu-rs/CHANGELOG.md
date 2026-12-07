@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.1.0] - 2026-12-07
+
+Native Opt-In Automatic Screen Recorder (`cu-core/src/recorder.rs` + `desktop_operate(action="record_start" | "record_stop" | "record_status")`) with Job-Object orphan prevention, privacy guardrails, `ddagrab` / `gdigrab` region/window/desktop support, MP4 header verification, and one-click GitHub-ready animated WebP export.
+
+### Added
+
+- **Opt-In Automatic `ScreenRecorder` (`cu-core/src/recorder.rs`)**:
+  - Zero overhead when idle; spawns `ffmpeg` inside a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) with a dedicated stderr drain thread so crashing/exiting the MCP server never leaves orphan background recorders.
+  - Supports privacy-safe exact `Region` crops (`gdigrab`), single `WindowTitle` capture, and hardware `FullDesktop` (`ddagrab` DXGI Desktop Duplication / `gdigrab`).
+  - Built-in privacy guard blocking password managers (`1Password`, `Bitwarden`, `KeePass`), UAC (`consent.exe`), and banking/payment windows unless explicitly overridden.
+  - Clean `q\n` MP4 finalization (`+faststart`), container header verification (`ftyp`), and optional one-click `export_webp: true` (`libwebp_anim`) for inline README embeds.
+- **MCP Integration**: added `record_start`, `record_stop`, and `record_status` actions to `desktop_operate` (maintaining 20 tools total).
+
 ## [3.0.0] - 2026-12-07
 
 Major cross-application workflow OS release completing the entire Fable 5.2 `v2.1 → v3.0` roadmap for **Daily Office, Design, Video Editing, and Self-Media Content Creation** with **111/111 tests passing, 0 warnings**, and SHA-256 verified dual release binaries.

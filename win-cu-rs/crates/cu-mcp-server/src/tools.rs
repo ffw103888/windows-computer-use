@@ -14,6 +14,7 @@ use cu_core::dialog::DialogBroker;
 use cu_core::geometry::{Point, Rect, Space};
 use cu_core::ime::ImeBroker;
 use cu_core::journal::{Channel, WalJournal};
+use cu_core::recorder::{RecordingConfig, RecordingSource, ScreenRecorder};
 use cu_core::safety::{PolicyGuard, RiskLevel};
 use cu_engine::artifact::{validate_slide_layout, ArtifactPipeline, SlideLayoutSpec};
 use cu_engine::capability::{CapabilityKind, CapabilityRouter, SemanticOperationKind};
@@ -38,6 +39,11 @@ use cu_engine::workflow::{
 fn capability_router() -> &'static CapabilityRouter {
     static ROUTER: OnceLock<CapabilityRouter> = OnceLock::new();
     ROUTER.get_or_init(CapabilityRouter::with_builtin_profiles)
+}
+
+fn screen_recorder() -> &'static ScreenRecorder {
+    static REC: OnceLock<ScreenRecorder> = OnceLock::new();
+    REC.get_or_init(ScreenRecorder::new)
 }
 use cu_sandbox::api::{ActionOptions, CuaApi};
 use cu_sandbox::runtime::{ScriptRuntime, API_REFERENCE_DOC};
@@ -394,9 +400,9 @@ pub fn list_tools() -> Vec<Value> {
         ),
         tool_def(
             "desktop_operate",
-            "High-level v3.0 capability router, IME/dialog broker, design canvas/QA, video timeline/render supervisor, self-media draft/publish guard, and workflow checkpoint/handoff.",
+            "High-level v3.1 capability router, IME/dialog broker, design canvas/QA, video timeline/render supervisor, self-media draft/publish guard, workflow checkpoint/handoff, and opt-in automatic screen recorder.",
             json!({
-                "action": { "type": "string", "enum": ["route", "list_profiles", "ime_probe", "detect_dialog", "canvas_map", "design_qa", "timeline_seek_calc", "render_supervise", "content_draft", "publish_guard", "workflow_resume", "handoff"] },
+                "action": { "type": "string", "enum": ["route", "list_profiles", "ime_probe", "detect_dialog", "canvas_map", "design_qa", "timeline_seek_calc", "render_supervise", "content_draft", "publish_guard", "workflow_resume", "handoff", "record_start", "record_stop", "record_status"] },
                 "app": { "type": "string" },
                 "operation": { "type": "string", "enum": ["read_artifact", "transform_artifact", "open_document", "edit_document", "export_artifact", "inspect_canvas", "edit_canvas", "inspect_timeline", "edit_timeline", "prepare_draft", "save_draft", "commit_external"] },
                 "available_channels": { "type": "array", "items": { "type": "string" } },
@@ -428,7 +434,16 @@ pub fn list_tools() -> Vec<Value> {
                 "expected_generation": { "type": "integer" },
                 "approval_token": { "type": "string" },
                 "checkpoint_path": { "type": "string" },
-                "trigger": { "type": "string" }
+                "trigger": { "type": "string" },
+                "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                "window_title": { "type": "string" },
+                "prefer_ddagrab": { "type": "boolean", "default": true },
+                "record_fps": { "type": "integer", "default": 30 },
+                "crf": { "type": "integer", "default": 20 },
+                "draw_mouse": { "type": "boolean", "default": true },
+                "allow_sensitive_screen": { "type": "boolean", "default": false },
+                "export_webp": { "type": "boolean", "default": false },
+                "webp_width": { "type": "integer", "default": 1080 }
             }),
             &["action"],
         ),
@@ -1443,6 +1458,50 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                         "directive": directive
                     }))
                     .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "record_start" => {
+                    let out = args
+                        .get("output_path")
+                        .and_then(|v| v.as_str())
+                        .ok_or("record_start requires output_path")?;
+                    let source = if let Some(rect) = parse_rect(args.get("region")) {
+                        RecordingSource::Region { rect }
+                    } else if let Some(hwnd) = args.get("hwnd").and_then(|v| v.as_i64()) {
+                        RecordingSource::WindowHwnd {
+                            hwnd: hwnd as isize,
+                        }
+                    } else if let Some(title) = args.get("window_title").and_then(|v| v.as_str()) {
+                        RecordingSource::WindowTitle {
+                            title: title.to_string(),
+                        }
+                    } else {
+                        RecordingSource::FullDesktop
+                    };
+                    let cfg = RecordingConfig {
+                        output_mp4: std::path::PathBuf::from(out),
+                        source,
+                        fps: u32_arg(args, "record_fps", 24),
+                        crf: u32_arg(args, "crf", 20),
+                        allow_sensitive_screen: bool_arg(args, "allow_sensitive_screen", false),
+                    };
+                    let status = screen_recorder().start(cfg)?;
+                    let body = serde_json::to_string_pretty(&status).map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "record_status" => {
+                    let status = screen_recorder().status();
+                    let body = serde_json::to_string_pretty(&status).map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "record_stop" => {
+                    let export_webp = bool_arg(args, "export_webp", false);
+                    let webp_width = args
+                        .get("webp_width")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32);
+                    let report = screen_recorder().stop(export_webp, webp_width)?;
+                    let body = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
                     Ok(vec![Content::text(body)])
                 }
                 other => Err(format!("unknown desktop_operate action: {other}")),

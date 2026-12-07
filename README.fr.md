@@ -11,20 +11,20 @@
 > **Moteur MCP léger, précis et sobre en contexte pour l'automatisation native du bureau Windows.**  
 > Contrôle pur du bureau sans surcoût par défaut — et lorsque vous avez besoin de tutoriels ou de manuels SOP, activez à la demande la capture vidéo humanisée, les captures annotées, la voix off et l'export Word.
 
-[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.0.0-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)
+[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.1.0-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.0)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](win-cu-rs/README.md)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP%20(20%20Tools)-10B981)](win-cu-rs/README.md)
-[![Tests](https://img.shields.io/badge/Rust%20Tests-111%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/Rust%20Tests-116%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
 [![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
 ---
 
-## `win-cu-rs v3.0.0` — Démo 16 s (Bureautique · Design QA · Montage Vidéo · Réseaux Sociaux)
+## `win-cu-rs v3.1.0` — Démo Bureau en Direct & Enregistrement d'Écran Natif
 
-> **OS d'automatisation Rust natif (zéro Python, zéro Tokio)** : **`3,41 Mo`** `win-cu-mcp.exe` + **`344 Ko`** `win-cu-nm-shim.exe` (**111/111 tests réussis · 0 avertissement · 0 fuite de handles sur 1 000 transactions WAL**).  
-> 👉 **[Télécharger Release v3.0.0](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)** · **[Vidéo Démo 1080p (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.mp4)** · **[Guide 4 Verticaux](win-cu-rs/docs/v3.0.0-workflow-guide.md)**
+> **OS d'automatisation Rust natif (zéro Python, zéro Tokio)** : **`3,44 Mo`** `win-cu-mcp.exe` + **`344 Ko`** `win-cu-nm-shim.exe` (**116/116 tests réussis · 0 avertissement · enregistrement d'écran opt-in `record_start`/`record_stop`**).  
+> 👉 **[Télécharger Release v3.1.0](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.0)** · **[Démo Bureau 1080p (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.mp4)** · **[Guide 4 Verticaux](win-cu-rs/docs/v3.0.0-workflow-guide.md)**
 
-![Démo win-cu-rs v3.0.0](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.webp)
+![Démo win-cu-rs v3.1.0](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.webp)
 
 ---
 

@@ -734,3 +734,63 @@ fn v300_content_draft_publish_guard_and_human_handoff_mcp_roundtrip() {
     assert_eq!(h_json["directive"]["new_ownership"], "human");
     assert_eq!(h_json["directive"]["release_all_modifiers"], true);
 }
+
+#[test]
+fn v310_automatic_screen_recording_mcp_start_status_stop_roundtrip() {
+    if !cu_core::recorder::ffmpeg_available() {
+        return;
+    }
+    let ctx = make_context(1_000);
+    let dir = std::env::temp_dir().join(format!("win_cu_mcp_rec_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mp4_path = dir.join("mcp_live.mp4");
+
+    let start = call_tool(
+        &ctx,
+        310,
+        "desktop_operate",
+        json!({
+            "action": "record_start",
+            "output_path": mp4_path.to_str().unwrap(),
+            "region": [0, 0, 320, 240],
+            "record_fps": 15,
+            "allow_sensitive_screen": true
+        }),
+    );
+    if start["result"]["isError"] == true {
+        let err_txt = first_text(&start);
+        if err_txt.contains("BitBlt (code 0x6)") || err_txt.contains("code 0x5") {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        panic!("record_start failed unexpectedly: {err_txt}");
+    }
+    let st_json: Value = serde_json::from_str(first_text(&start)).unwrap();
+    assert_eq!(st_json["recording"], true);
+
+    std::thread::sleep(std::time::Duration::from_millis(700));
+
+    let status = call_tool(
+        &ctx,
+        311,
+        "desktop_operate",
+        json!({ "action": "record_status" }),
+    );
+    assert_eq!(status["result"]["isError"], false);
+    let cur: Value = serde_json::from_str(first_text(&status)).unwrap();
+    assert_eq!(cur["recording"], true);
+
+    let stop = call_tool(
+        &ctx,
+        312,
+        "desktop_operate",
+        json!({ "action": "record_stop", "export_webp": true, "webp_width": 320 }),
+    );
+    assert_eq!(stop["result"]["isError"], false, "stop failed: {stop}");
+    let rep: Value = serde_json::from_str(first_text(&stop)).unwrap();
+    assert_eq!(rep["ok"], true);
+    assert_eq!(rep["valid_mp4_header"], true);
+    assert!(rep["mp4_bytes"].as_u64().unwrap() > 1000);
+    assert!(rep["webp_bytes"].as_u64().unwrap() > 500);
+    let _ = std::fs::remove_dir_all(&dir);
+}

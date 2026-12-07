@@ -11,21 +11,22 @@
 > **Lightweight, precise, context-efficient Windows desktop automation MCP engine.**  
 > Pure desktop control with zero overhead by default — and when you need tutorials or SOP manuals, opt into human-paced video capture, annotated screenshots, voiceover, and Word export on demand.
 
-[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.0.0-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)
+[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.1.0-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.0)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](win-cu-rs/README.md)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP%20(20%20Tools)-10B981)](win-cu-rs/README.md)
-[![Tests](https://img.shields.io/badge/Rust%20Tests-111%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/Rust%20Tests-116%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
 [![Zero Leak](https://img.shields.io/badge/1k%20WAL%20Soak-0%20Handle%20Growth-0EA5E9)](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)
 [![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
 ---
 
-## `win-cu-rs v3.0.0` — 16s Launch Showcase (Daily Office · Design QA · Video · Self-Media)
+## `win-cu-rs v3.1.0` — Live Interactive Desktop Automation & Native Screen Recording
 
-> **Zero-Python, Zero-Tokio Native Rust Cross-App Workflow OS**: **`3.41 MB`** `win-cu-mcp.exe` + **`344 KB`** stateless Chrome/Edge Native Messaging shim (`win-cu-nm-shim.exe`) — **111/111 tests green, 0 warnings, 0 OS handle growth across 1,000 WAL transactions**.  
-> 👉 **[Download Release v3.0.0 + SHA256SUMS](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)** · **[1080p Demo Video (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.mp4)** · **[4-Vertical Workflow Guide](win-cu-rs/docs/v3.0.0-workflow-guide.md)** · **[Frozen Schemas & UnknownEffect Spec](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)**
+> **Zero-Python, Zero-Tokio Native Rust Cross-App Workflow OS**: **`3.44 MB`** `win-cu-mcp.exe` + **`344 KB`** stateless Chrome/Edge Native Messaging shim (`win-cu-nm-shim.exe`) — **116/116 Rust tests green, 0 warnings, 0 OS handle growth across 1,000 WAL transactions**.  
+> **New in `v3.1.0`**: Opt-in native **`ScreenRecorder`** (`desktop_operate`: `record_start` / `record_status` / `record_stop`) piping `DXGI -> WGC -> PrintWindow -> GDI` frames directly into a Windows Job-Object-contained `ffmpeg` H.264 `+faststart` encoder + Privacy Guard + one-click WebP export!  
+> 👉 **[Download Release v3.1.0 + SHA256SUMS](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.0)** · **[Live Desktop Recording (1080p MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.mp4)** · **[4-Vertical Showcase (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.0.0-showcase.mp4)** · **[Workflow & Recording Guide](win-cu-rs/docs/v3.0.0-workflow-guide.md)**
 
-![win-cu-rs v3.0.0 16s Showcase](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.webp)
+![win-cu-rs v3.1.0 Live Desktop Demo](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.webp)
 
 | 1. Daily Office (`0.20 ms` Route · `4.06 ms` WAL XLSX) | 2. Design QA (`0.14 ms` CIEDE2000 · 1px Align · SVG) |
 | :---: | :---: |

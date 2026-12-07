@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Library surface for `win-cu-mcp`, exposed for Windows integration tests and embedders.
 
 pub mod protocol;

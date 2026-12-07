@@ -20,6 +20,7 @@ pub mod hud;
 pub mod ime;
 pub mod input;
 pub mod journal;
+pub mod recorder;
 pub mod safety;
 pub mod window;
 

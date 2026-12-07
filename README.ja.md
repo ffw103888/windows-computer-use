@@ -11,20 +11,20 @@
 > **軽量・高精度・コンテキスト消費を抑えた Windows ネイティブデスクトップ自動化 MCP エンジン**  
 > デフォルトはオーバーヘッドゼロの純粋な PC 操作。チュートリアル動画や操作マニュアルが必要なときだけ、擬人化カーソル録画・赤枠番号付きスクリーンショット・音声ナレーション・Word 手順書出力をオンデマンドで有効化できます。
 
-[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.0.0-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)
+[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.1.0-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.0)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](win-cu-rs/README.md)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP%20(20%20Tools)-10B981)](win-cu-rs/README.md)
-[![Tests](https://img.shields.io/badge/Rust%20Tests-111%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/Rust%20Tests-116%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
 [![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
 ---
 
-## `win-cu-rs v3.0.0` — 16 秒ショーケース（オフィス・デザイン QA・動画編集・SNS 下書き）
+## `win-cu-rs v3.1.0` — 実機デスクトップ操作＆ネイティブ自動録画デモ
 
-> **ゼロ Python・ゼロ Tokio の Rust ネイティブ自動化 OS**：**`3.41 MB`** `win-cu-mcp.exe` + **`344 KB`** ステートレス Chrome/Edge ブリッジ `win-cu-nm-shim.exe`（**111/111 テスト通過・0 警告・1,000 WAL トランザクションでハンドル増加 0**）。  
-> 👉 **[Release v3.0.0 をダウンロード](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)** · **[1080p デモ動画 (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.mp4)** · **[4 分野ワークフローガイド](win-cu-rs/docs/v3.0.0-workflow-guide.md)**
+> **ゼロ Python・ゼロ Tokio の Rust ネイティブ自動化 OS**：**`3.44 MB`** `win-cu-mcp.exe` + **`344 KB`** `win-cu-nm-shim.exe`（**116/116 テスト通過・0 警告・オプトイン自動録画 `record_start`/`record_stop` 搭載**）。  
+> 👉 **[Release v3.1.0 をダウンロード](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.0)** · **[実機録画デモ (1080p MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.mp4)** · **[4 分野ワークフローガイド](win-cu-rs/docs/v3.0.0-workflow-guide.md)**
 
-![win-cu-rs v3.0.0 ショーケース](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.webp)
+![win-cu-rs v3.1.0 実機録画デモ](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.webp)
 
 ---
 

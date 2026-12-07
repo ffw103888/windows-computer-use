@@ -11,21 +11,22 @@
 > **轻量、精准、不爆上下文的 Windows 原生桌面自动化 MCP 引擎**  
 > 默认零开销纯粹控电脑；需要录教程 / 出操作手册时，按需一键开启拟人录屏、标注截图、配音与 Word SOP 导出。
 
-[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.0.0-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)
+[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.1.0-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.0)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](win-cu-rs/README.md)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP%20(20%20Tools)-10B981)](win-cu-rs/README.md)
-[![Tests](https://img.shields.io/badge/Rust%20Tests-111%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/Rust%20Tests-116%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
 [![Zero Leak](https://img.shields.io/badge/1k%20WAL%20Soak-0%20Handle%20Growth-0EA5E9)](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)
 [![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
 ---
 
-## `win-cu-rs v3.0.0` — 16 秒新品发布演示（日常办公 · 设计走查 · 视频剪辑 · 自媒体创作）
+## `win-cu-rs v3.1.0` — 实机桌面操控与原生自动录屏演示（日常办公 · 设计 · 剪辑 · 自媒体）
 
-> **零 Python / 零 Tokio 的 Rust 原生跨应用工作流引擎**：**`3.41 MB`** `win-cu-mcp.exe` + **`344 KB`** 无状态 Chrome/Edge 原生桥接垫片 `win-cu-nm-shim.exe` —— **111/111 实测全绿 · 0 警告 · 1,000 WAL 事务 0 句柄泄漏**。  
-> 👉 **[下载 Release v3.0.0 + SHA256SUMS](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)** · **[1080p 有声演示视频 (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.mp4)** · **[四大场景实战指南与实测基线](win-cu-rs/docs/v3.0.0-workflow-guide.md)** · **[冻结协议与 UnknownEffect 规范](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)**
+> **零 Python / 零 Tokio 的 Rust 原生跨应用工作流引擎**：**`3.44 MB`** `win-cu-mcp.exe` + **`344 KB`** 无状态 Chrome/Edge 原生桥接垫片 `win-cu-nm-shim.exe` —— **116/116 实测全绿 · 0 警告 · 1,000 WAL 事务 0 句柄泄漏**。  
+> **`v3.1.0` 新增原生按需自动录屏**：通过 `desktop_operate`（`record_start` / `record_status` / `record_stop`）将 `DXGI -> WGC -> PrintWindow -> GDI` 捕获帧直通 Windows Job Object 托管的 `ffmpeg` H.264 `+faststart` 编码器，内置敏感窗口隐私护栏并支持一键导出循环 WebP！  
+> 👉 **[下载 Release v3.1.0 + SHA256SUMS](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.0)** · **[实机桌面录屏演示 (1080p MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.mp4)** · **[四大场景宣传片 (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.0.0-showcase.mp4)** · **[实战指南与自动录屏文档](win-cu-rs/docs/v3.0.0-workflow-guide.md)**
 
-![win-cu-rs v3.0.0 16 秒演示](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.webp)
+![win-cu-rs v3.1.0 实机桌面操控与自动录屏演示](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.webp)
 
 | 1. 日常办公（`0.20 ms` 离线路由 · `4.06 ms` WAL XLSX） | 2. 设计走查（`0.14 ms` CIEDE2000 · 1px 对齐 · SVG 清洗） |
 | :---: | :---: |

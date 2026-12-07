@@ -1,11 +1,11 @@
-# `win-cu-rs` v3.0.0 — Native Rust Windows Desktop & Cross-App Workflow MCP OS
+# `win-cu-rs` v3.1.0 — Native Rust Windows Desktop & Cross-App Workflow MCP OS
 
-![win-cu-rs v3.0.0 16s Showcase](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.webp)
+![win-cu-rs v3.1.0 Live Desktop Automation & Screen Recording](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.webp)
 
-> 🎬 **[Watch 1080p Demo Video with Audio (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.mp4)** · 📖 **[Four-Vertical Workflow Guide & Live Benchmarks](docs/v3.0.0-workflow-guide.md)** · 🔒 **[Frozen Schemas & UnknownEffect Spec](docs/v2.0.0-schemas-and-unknown-effect.md)**
+> 🎬 **[Watch Live Desktop Recording (1080p MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.mp4)** · **[4-Vertical Launch Showcase (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.0.0-showcase.mp4)** · 📖 **[Workflow & Screen Recording Guide](docs/v3.0.0-workflow-guide.md)** · 🔒 **[Frozen Schemas & UnknownEffect Spec](docs/v2.0.0-schemas-and-unknown-effect.md)**
 
-Zero-Python, zero-`tokio`, native Rust Windows automation & multi-vertical workflow engine (**Daily Office · Design · Video Editing · Self-Media Creation**) shipping two minimal release binaries:
-- **`win-cu-mcp.exe`** (`~3.4 MB`): synchronous stdio JSON-RPC 2.0 MCP server + `--com-worker` Job-Object isolated COM subprocess runner.
+Zero-Python, zero-`tokio`, native Rust Windows automation & multi-vertical workflow engine (**Daily Office · Design · Video Editing · Self-Media Creation · Opt-In Automatic Screen Recording**) shipping two minimal release binaries:
+- **`win-cu-mcp.exe`** (`~3.44 MB`): synchronous stdio JSON-RPC 2.0 MCP server + `--com-worker` Job-Object isolated COM subprocess runner.
 - **`win-cu-nm-shim.exe`** (`~344 KB`): stateless Chrome/Edge Native Messaging host shim (isolated from Chrome's exit Job Object so closing the browser never kills WAL/COM/HUD).
 
 ## Architecture (6 Unidirectional Crates + MV3 Browser Extension)
@@ -26,7 +26,11 @@ cu-mcp-server      (win-cu-mcp.exe MCP stdio + --com-worker | win-cu-nm-shim.exe
 browser-extension/ (Chrome & Edge MV3 Service Worker + recursive OOPIF Target.setAutoAttach + HKCU installer)
 ```
 
-## Key Capabilities (v3.0.0)
+## Key Capabilities (v3.1.0)
+
+- **Opt-In Automatic Screen Recording (`desktop_operate`: `record_start` / `record_status` / `record_stop`)**:
+  - Zero overhead by default — only starts when explicitly requested. Captures `Region`, single `WindowHwnd` / `WindowTitle` (per-HWND WGC/PrintWindow), or `FullDesktop` BGRA frames directly from `win-cu-rs`'s `CaptureChain` and streams them into a Windows Job-Object-contained (`KILL_ON_JOB_CLOSE`) `ffmpeg` H.264 `+faststart` encoder with automatic `ftyp` MP4 verification and one-call looping WebP export (`export_webp=true`).
+  - Built-in Privacy Guard refuses to record password managers (`1Password`, `Bitwarden`, `KeePass`), UAC (`consent.exe`), or banking screens unless explicitly overridden (`allow_sensitive_screen=true`).
 
 - **Capability-First Routing (`OfflineFile > COM > Plugin > ScriptApi > CDP > UIA > Vision > GUI`)**:
   - `CapabilityRouter` + 11 signed declarative `AppProfile`s spanning **Office** (`excel`, `word`, `powerpoint`, `wps`, `outlook`, `feishu`), **Design** (`photoshop`, `figma`), **Video** (`resolve`, `capcut`), and **Self-Media** (`xiaohongshu`); incremental `SceneGraphSnapshot` v1 compresses observations into structural deltas + targeted crop budgets.
@@ -53,7 +57,7 @@ browser-extension/ (Chrome & Edge MV3 Service Worker + recursive OOPIF Target.se
 - **In-Place 3-Path Redacting Flight Recorder & Deterministic SLO Benchmarks**:
   - `FlightRecorder` merges UIA `IsPassword`, CDP OOPIF `input[type=password]`/`cc-*` rects, and sensitive-process full-window masks directly on BGRA RAM BEFORE PNG encoding, strips one-time tokens/nonces in both `key=value` and JSON formats (`strip_sensitive_tokens`), hashes every trace artifact in `manifest.json`, and uses a bounded `sync_channel(64)` writer with 200 MB degradation budget.
   - `BenchmarkHarness` evaluates isolated `StableApp`, `Creative`, and `Web` suites against v2.0 SLO gates (`unsafe_actions = 0`, `handle_growth = 0` across 1,000-txn isolated-process soak test).
-- **Capture, Perception, Safety & 18 MCP Tools**:
+- **Capture, Perception, Safety & 20 MCP Tools**:
   - Synchronous per-HWND `Windows.Graphics.Capture` -> `PrintWindow(PW_RENDERFULLCONTENT)` -> `DXGI` / `GDI`, `32x32` block-tiled diff, native `Windows.Media.Ocr`, `rayon` ZNCC, per-HWND `AdaptiveUiaCache` + `SetWinEventHook`, `WDA_EXCLUDEFROMCAPTURE` HUD, RAII `InputGuard`, `PolicyGuard` one-time approval tokens + `RiskLevel::Critical` AlwaysBlock, and atomic anchor-based `LayoutMemory`.
 
 ## Demo Video (v3.0.0)

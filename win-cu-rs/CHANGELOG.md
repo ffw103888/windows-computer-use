@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.0] - 2026-12-07
+
+Real `Windows.Graphics.Capture` (WGC) per-HWND capture, Photoshop COM `IMessageFilter` + `CoCancelCall`, and `WDA_EXCLUDEFROMCAPTURE` click-through HUD overlay.
+
+### Added
+
+- **Synchronous zero-tokio `Windows.Graphics.Capture` (`cu-core/src/capture/wgc.rs`)**: `capture_window_wgc(hwnd, region)` uses `IGraphicsCaptureItemInterop::CreateForWindow` + `Direct3D11CaptureFramePool::CreateFreeThreaded` + `FrameArrived` signaled via `(Mutex<bool>, Condvar)` and D3D11 staging readback, disabling the Win11 yellow border & cursor (best-effort) and cropping cleanly to `DWMWA_EXTENDED_FRAME_BOUNDS`. Wired into `CaptureChain::capture_window(hwnd, region)` with priority `WGC -> PrintWindow(PW_RENDERFULLCONTENT) -> DXGI/GDI`.
+- **COM `IMessageFilter` + `CoCancelCall` (`cu-adapters/src/photoshop.rs`)**: registers `RetryMessageFilter` on the persistent Photoshop STA thread (`SERVERCALL_RETRYLATER` auto-retries every 200ms up to 5s instead of failing immediately with `RPC_E_CALL_REJECTED`), enables `CoEnableCallCancellation`, and actively invokes `CoCancelCall(sta_tid, 0)` on wall-clock timeout.
+- **Capture-excluded click-through HUD (`cu-core/src/hud.rs`)**: `HudOverlay` runs a dedicated Win32 message-pump thread creating a `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` overlay that strictly enforces `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` before showing, rendering translucent premultiplied-BGRA target highlights via `UpdateLayeredWindow` without ever polluting DXGI/WGC/OCR/pixel-diff captures.
+
 ## [0.2.1] - 2026-12-07
 
 P0 concurrency, coordinate alignment, COM STA safety, and UIA scoping hardening.

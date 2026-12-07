@@ -53,7 +53,10 @@ fn mcp_initialize_and_tools_list_expose_v0_2_surface() {
     let ctx = make_context(1_000);
     let init = rpc(&ctx, 1, "initialize", json!({}));
     assert_eq!(init["result"]["serverInfo"]["name"], "win-cu-rs");
-    assert_eq!(init["result"]["serverInfo"]["version"], "0.2.0");
+    assert_eq!(
+        init["result"]["serverInfo"]["version"],
+        cu_mcp_server::SERVER_VERSION
+    );
 
     let list = rpc(&ctx, 2, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();

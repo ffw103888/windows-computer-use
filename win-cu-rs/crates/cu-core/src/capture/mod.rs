@@ -105,6 +105,28 @@ impl CaptureChain {
             .map(|b| b.name())
             .unwrap_or("none")
     }
+
+    /// Capture an individual window (`hwnd`) using the optimal per-HWND priority order:
+    /// 1. `Windows.Graphics.Capture` (`capture_window_wgc`) — handles occluded/GPU/HDR windows.
+    /// 2. `PrintWindow(PW_RENDERFULLCONTENT)` (`capture_window_print`) — hung-window guarded GDI fallback.
+    /// 3. Desktop `CaptureChain` (`DXGI` -> `GDI BitBlt`) at `region`.
+    pub fn capture_window(&mut self, hwnd: isize, region: Rect) -> CuResult<RawFrame> {
+        if hwnd != 0 {
+            match wgc::capture_window_wgc(hwnd, region) {
+                Ok(frame) => return Ok(frame),
+                Err(e) => {
+                    tracing::debug!(hwnd, error = %e, "WGC window capture unavailable; trying PrintWindow");
+                }
+            }
+            match gdi::capture_window_print(hwnd, region) {
+                Ok(frame) => return Ok(frame),
+                Err(e) => {
+                    tracing::debug!(hwnd, error = %e, "PrintWindow capture failed; falling back to desktop CaptureChain");
+                }
+            }
+        }
+        self.capture(region)
+    }
 }
 
 #[cfg(test)]

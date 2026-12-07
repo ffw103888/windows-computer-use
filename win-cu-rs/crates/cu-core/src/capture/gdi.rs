@@ -65,7 +65,7 @@ impl Drop for BitmapGuard {
     }
 }
 
-fn force_opaque_alpha(bgra: &mut [u8]) {
+pub(crate) fn force_opaque_alpha(bgra: &mut [u8]) {
     for px in bgra.chunks_exact_mut(4) {
         px[3] = 255;
     }
@@ -73,7 +73,7 @@ fn force_opaque_alpha(bgra: &mut [u8]) {
 
 /// Crop a top-down 32bpp BGRA buffer rendered at `src_rect` (`GetWindowRect`) down to
 /// `target_rect` (`DWMWA_EXTENDED_FRAME_BOUNDS`), returning `(cropped_bgra, actual_rect)`.
-fn crop_bgra_region(
+pub(crate) fn crop_bgra_region(
     src_bgra: &[u8],
     src_rect: Rect,
     target_rect: Rect,

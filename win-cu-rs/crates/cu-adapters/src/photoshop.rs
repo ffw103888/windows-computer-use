@@ -5,16 +5,26 @@
 //! otherwise creates the local COM server. No Win32 input is sent.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use windows::core::{Interface, BSTR, GUID, PCWSTR, VARIANT};
+use windows::core::{implement, Interface, BSTR, GUID, PCWSTR, VARIANT};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Media::Audio::{CoRegisterMessageFilter, IMessageFilter, IMessageFilter_Impl};
+use windows::Win32::Media::HTASK;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, CLSCTX_LOCAL_SERVER,
-    COINIT_APARTMENTTHREADED, DISPATCH_METHOD, DISPPARAMS, EXCEPINFO,
+    CoCancelCall, CoCreateInstance, CoDisableCallCancellation, CoEnableCallCancellation,
+    CoInitializeEx, CoUninitialize, IDispatch, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
+    DISPATCH_METHOD, DISPPARAMS, EXCEPINFO, INTERFACEINFO, PENDINGMSG_WAITDEFPROCESS,
+    SERVERCALL_ISHANDLED, SERVERCALL_RETRYLATER,
 };
 use windows::Win32::System::Ole::GetActiveObject;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW, TranslateMessage, MSG,
+    MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+};
 
 use crate::{AdapterError, AppAdapter};
 
@@ -270,68 +280,201 @@ impl PhotoshopComAdapter {
     }
 }
 
+/// STA COM message filter that retries `SERVERCALL_RETRYLATER` up to a bounded deadline
+/// while honoring the shared cancellation flag, and immediately rejects `SERVERCALL_REJECTED`.
+#[implement(IMessageFilter)]
+struct RetryMessageFilter {
+    cancel_flag: Arc<AtomicBool>,
+}
+
+impl IMessageFilter_Impl for RetryMessageFilter_Impl {
+    fn HandleInComingCall(
+        &self,
+        _dwcalltype: u32,
+        _htaskcaller: HTASK,
+        _dwtickcount: u32,
+        _lpinterfaceinfo: *const INTERFACEINFO,
+    ) -> u32 {
+        SERVERCALL_ISHANDLED.0 as u32
+    }
+
+    fn RetryRejectedCall(&self, _htaskcallee: HTASK, dwtickcount: u32, dwrejecttype: u32) -> u32 {
+        if self.cancel_flag.load(Ordering::SeqCst) {
+            return u32::MAX; // Caller timed out / cancelled: stop retrying immediately.
+        }
+        if dwrejecttype == SERVERCALL_RETRYLATER.0 as u32 && dwtickcount < 5_000 {
+            250 // Retry after 250ms while Photoshop finishes transient UI work.
+        } else {
+            u32::MAX // Cancel call (COM interprets -1 / 0xFFFFFFFF as cancel).
+        }
+    }
+
+    fn MessagePending(&self, _htaskcallee: HTASK, _dwtickcount: u32, _dwpendingtype: u32) -> u32 {
+        PENDINGMSG_WAITDEFPROCESS.0 as u32
+    }
+}
+
+struct CallCancelScope {
+    enabled: bool,
+}
+impl CallCancelScope {
+    fn enter() -> Self {
+        let enabled = unsafe { CoEnableCallCancellation(None) }.is_ok();
+        Self { enabled }
+    }
+}
+impl Drop for CallCancelScope {
+    fn drop(&mut self) {
+        if self.enabled {
+            let _ = unsafe { CoDisableCallCancellation(None) };
+        }
+    }
+}
+
 struct StaJob {
+    call_id: u64,
     payload: String,
     _temp_file: Option<TempScriptFile>,
     reply: mpsc::Sender<Result<String, AdapterError>>,
 }
 
-struct BusyGuard(Arc<AtomicBool>);
+struct BusyGuard {
+    busy: Arc<AtomicBool>,
+    active_call: Arc<Mutex<u64>>,
+    cancel_flag: Arc<AtomicBool>,
+}
 impl Drop for BusyGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        if let Ok(mut id) = self.active_call.lock() {
+            *id = 0;
+        }
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        self.busy.store(false, Ordering::SeqCst);
     }
 }
 
 struct PsStaWorker {
     tx: mpsc::SyncSender<StaJob>,
     busy: Arc<AtomicBool>,
+    poisoned: Arc<AtomicBool>,
+    sta_tid: Arc<AtomicU32>,
+    active_call: Arc<Mutex<u64>>,
+    cancel_flag: Arc<AtomicBool>,
 }
 
-fn sta_worker() -> Result<&'static PsStaWorker, AdapterError> {
-    static WORKER: OnceLock<Result<PsStaWorker, String>> = OnceLock::new();
-    let res = WORKER.get_or_init(|| {
-        let (tx, rx) = mpsc::sync_channel::<StaJob>(1);
-        let busy = Arc::new(AtomicBool::new(false));
-        let busy_worker = Arc::clone(&busy);
-        std::thread::Builder::new()
-            .name("win-cu-ps-sta".into())
-            .spawn(move || {
-                // Keep a single STA thread for the lifetime of the process.
-                let _com = match ComInit::new_sta() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        for job in rx {
-                            let _ = job.reply.send(Err(AdapterError::Com {
-                                context: "persistent STA CoInitializeEx",
-                                hr: match e {
-                                    AdapterError::Com { hr, .. } => hr,
-                                    _ => -1,
-                                },
-                            }));
-                            busy_worker.store(false, Ordering::SeqCst);
-                        }
-                        return;
+static NEXT_CALL_ID: AtomicU64 = AtomicU64::new(1);
+static WORKER_SLOT: Mutex<Option<Arc<PsStaWorker>>> = Mutex::new(None);
+const CANCEL_GRACE_PERIOD: Duration = Duration::from_millis(500);
+
+fn spawn_sta_worker() -> Result<Arc<PsStaWorker>, AdapterError> {
+    let (tx, rx) = mpsc::sync_channel::<StaJob>(1);
+    let busy = Arc::new(AtomicBool::new(false));
+    let poisoned = Arc::new(AtomicBool::new(false));
+    let sta_tid = Arc::new(AtomicU32::new(0));
+    let active_call = Arc::new(Mutex::new(0u64));
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+
+    let busy_w = Arc::clone(&busy);
+    let poisoned_w = Arc::clone(&poisoned);
+    let sta_tid_w = Arc::clone(&sta_tid);
+    let active_call_w = Arc::clone(&active_call);
+    let cancel_flag_w = Arc::clone(&cancel_flag);
+
+    std::thread::Builder::new()
+        .name("win-cu-ps-sta".into())
+        .spawn(move || {
+            sta_tid_w.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
+            let _com = match ComInit::new_sta() {
+                Ok(c) => c,
+                Err(e) => {
+                    for job in rx {
+                        let _ = job.reply.send(Err(AdapterError::Com {
+                            context: "persistent STA CoInitializeEx",
+                            hr: match e {
+                                AdapterError::Com { hr, .. } => hr,
+                                _ => -1,
+                            },
+                        }));
+                        busy_w.store(false, Ordering::SeqCst);
                     }
-                };
-                for job in rx {
-                    let _guard = BusyGuard(Arc::clone(&busy_worker));
-                    let outcome = (|| -> Result<String, AdapterError> {
-                        let app = connect_photoshop_dispatch()?;
-                        let out = invoke_do_javascript(&app, &job.payload);
-                        // Ensure COM interface drops before any future CoUninitialize.
-                        drop(app);
-                        out
-                    })();
-                    let _ = job.reply.send(outcome);
-                    // _temp_file and _guard drop right after COM call finishes.
+                    return;
                 }
-            })
-            .map_err(|e| format!("failed to spawn persistent PS STA thread: {e}"))?;
-        Ok(PsStaWorker { tx, busy })
-    });
-    res.as_ref()
-        .map_err(|msg| AdapterError::Unavailable(msg.clone()))
+            };
+
+            let filter: IMessageFilter = RetryMessageFilter {
+                cancel_flag: Arc::clone(&cancel_flag_w),
+            }
+            .into();
+            let mut prev_filter: Option<IMessageFilter> = None;
+            unsafe {
+                let _ = CoRegisterMessageFilter(&filter, Some(&mut prev_filter));
+            }
+
+            // STA message-pumping loop: MsgWaitForMultipleObjectsEx + PeekMessageW keeps the
+            // COM apartment responsive while idle instead of blocking on channel recv().
+            loop {
+                if poisoned_w.load(Ordering::SeqCst) {
+                    break;
+                }
+                match rx.try_recv() {
+                    Ok(job) => {
+                        if let Ok(mut id) = active_call_w.lock() {
+                            *id = job.call_id;
+                        }
+                        let _guard = BusyGuard {
+                            busy: Arc::clone(&busy_w),
+                            active_call: Arc::clone(&active_call_w),
+                            cancel_flag: Arc::clone(&cancel_flag_w),
+                        };
+                        let outcome = (|| -> Result<String, AdapterError> {
+                            let app = connect_photoshop_dispatch()?;
+                            let _cancel_scope = CallCancelScope::enter();
+                            let out = invoke_do_javascript(&app, &job.payload);
+                            drop(app);
+                            out
+                        })();
+                        let _ = job.reply.send(outcome);
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                    Err(mpsc::TryRecvError::Empty) => unsafe {
+                        let mut msg = MSG::default();
+                        while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                        let _ =
+                            MsgWaitForMultipleObjectsEx(None, 15, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                    },
+                }
+            }
+
+            // Restore previous message filter before CoUninitialize drops.
+            unsafe {
+                let _ = CoRegisterMessageFilter(prev_filter.as_ref(), None);
+            }
+        })
+        .map_err(|e| AdapterError::Unavailable(format!("failed to spawn PS STA thread: {e}")))?;
+
+    Ok(Arc::new(PsStaWorker {
+        tx,
+        busy,
+        poisoned,
+        sta_tid,
+        active_call,
+        cancel_flag,
+    }))
+}
+
+fn acquire_sta_worker() -> Result<Arc<PsStaWorker>, AdapterError> {
+    let mut slot = WORKER_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = slot.as_ref() {
+        if !existing.poisoned.load(Ordering::SeqCst) {
+            return Ok(Arc::clone(existing));
+        }
+    }
+    let fresh = spawn_sta_worker()?;
+    *slot = Some(Arc::clone(&fresh));
+    Ok(fresh)
 }
 
 impl AppAdapter for PhotoshopComAdapter {
@@ -351,7 +494,7 @@ impl AppAdapter for PhotoshopComAdapter {
             )));
         }
 
-        let worker = sta_worker()?;
+        let worker = acquire_sta_worker()?;
         if worker
             .busy
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -361,6 +504,7 @@ impl AppAdapter for PhotoshopComAdapter {
                 "a previous Photoshop COM call is still in flight on the STA worker; refusing concurrent/duplicate execution until it finishes".into(),
             ));
         }
+        worker.cancel_flag.store(false, Ordering::SeqCst);
 
         let (payload, temp_file) = if self.wrap_history {
             let tf = match TempScriptFile::create(script) {
@@ -376,14 +520,17 @@ impl AppAdapter for PhotoshopComAdapter {
             (script.to_string(), None)
         };
 
+        let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::SeqCst);
         let (reply_tx, reply_rx) = mpsc::channel();
         let job = StaJob {
+            call_id,
             payload,
             _temp_file: temp_file,
             reply: reply_tx,
         };
         if worker.tx.send(job).is_err() {
             worker.busy.store(false, Ordering::SeqCst);
+            worker.poisoned.store(true, Ordering::SeqCst);
             return Err(AdapterError::Unavailable(
                 "persistent Photoshop STA worker channel closed".into(),
             ));
@@ -391,10 +538,40 @@ impl AppAdapter for PhotoshopComAdapter {
 
         match reply_rx.recv_timeout(self.timeout) {
             Ok(res) => res,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(AdapterError::Timeout(self.timeout)),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(AdapterError::Unavailable(
-                "Photoshop COM STA worker disconnected unexpectedly".into(),
-            )),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Signal message filter to stop retrying and issue CoCancelCall ONLY if this
+                // exact call_id is still active (prevents cancelling a subsequent call).
+                worker.cancel_flag.store(true, Ordering::SeqCst);
+                if let Ok(active) = worker.active_call.lock() {
+                    if *active == call_id {
+                        let tid = worker.sta_tid.load(Ordering::SeqCst);
+                        if tid != 0 {
+                            let _ = unsafe { CoCancelCall(tid, 0) };
+                        }
+                    }
+                }
+                // Best-effort grace period: if STA still does not unwind, poison it so future
+                // calls isolate and spawn a fresh STA instead of piling onto a hung apartment.
+                if reply_rx.recv_timeout(CANCEL_GRACE_PERIOD).is_err() {
+                    worker.poisoned.store(true, Ordering::SeqCst);
+                    if let Ok(mut slot) = WORKER_SLOT.lock() {
+                        if slot
+                            .as_ref()
+                            .map(|w| Arc::ptr_eq(w, &worker))
+                            .unwrap_or(false)
+                        {
+                            *slot = None;
+                        }
+                    }
+                }
+                Err(AdapterError::Timeout(self.timeout))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                worker.poisoned.store(true, Ordering::SeqCst);
+                Err(AdapterError::Unavailable(
+                    "Photoshop COM STA worker disconnected unexpectedly".into(),
+                ))
+            }
         }
     }
 }

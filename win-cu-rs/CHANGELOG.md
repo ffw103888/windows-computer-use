@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.5.0] - 2026-12-07
+
+Stage 2 of the Fable 5.2 `v2.1 → v3.0` workflow roadmap: Design & Video Professional Channels (`CanvasModel` 4-level coordinates, 3-tier image pyramid, deterministic CIEDE2000/alignment/spacing/SVG-security Design QA, `RationalTime` `TimelineModel`, open SRT/EDL exchange generators, private project write guard, and multi-signal `RenderSupervisor`).
+
+### Added
+
+- **Design Professional Channel (`cu-engine/src/design.rs`)**:
+  - 4-level `CanvasTransform` (`Screen Physical -> Window Client -> Canvas Viewport -> Document`) with rotation/zoom/DPI/multi-monitor negative origin support, monotonic `generation` invalidation, and `>= 2` anchor calibration (`<= 2px` verified across 4 DPI scales × 3 zooms).
+  - 3-tier image pyramid budget (`Overview 1280`, `Region 1:1`, `Micro 2x-4x`), full **CIEDE2000** perceptual color delta (`ciede2000_delta_e`), 1px alignment & spacing auditor (`audit_alignment_and_spacing`), BGRA alpha-fringe halo counter, SVG XXE/`<script>`/`on*=`/external-URL sanitizer (`sanitize_svg_markup`), and focus-drift guarded `ClipboardOffer`.
+- **Video Professional Channel (`cu-engine/src/video.rs`)**:
+  - Exact `RationalTime` (23.976 / 29.97 / 30 / 60 fps + SMPTE `HH:MM:SS:FF` / drop-frame), `TimelineViewport::time_to_screen_x`, mandatory `<= 1`-frame playhead readback verification (`verify_playhead_readback`).
+  - WAL-supervised open video exchange generators (**SRT** subtitles & **CMX 3600 EDL**) plus `check_project_write_allowed` blocking undocumented private project writes (`.prproj`, `.aep`, `.drp`, CapCut `draft_content.json`) unless explicitly `experimental + verified backup`.
+  - Multi-signal `RenderSupervisor` (`evaluate_render_liveness`: API heartbeat > output file growth > CPU/GPU/IO > UI progress — never killing an active encoder on static UI) and deterministic post-render media container verification (`verify_render_output`: MP4/MOV `ftyp`, MKV/WebM EBML, AVI/WAV RIFF).
+- **MCP Integration (`cu-mcp-server/src/tools.rs`)**: exposed `canvas_map`, `design_qa`, `timeline_seek_calc`, `render_supervise` under `desktop_operate` and `generate_srt` / `generate_edl` under `desktop_artifact` with zero MCP tool bloat (still 20 tools).
+
 ## [2.1.0] - 2026-12-07
 
 Stage 1 of the Fable 5.2 `v2.1 → v3.0` workflow-optimization roadmap: Unified Capability Layer (`CapabilityRouter` + signed declarative `AppProfile`s), WAL-supervised offline `ArtifactPipeline` (CSV/XLSX/DOCX/PPTX/PDF), Chinese `ImeBroker`, `DialogBroker`, `CommunicationCommitPolicy` (`DraftOnly` default), `SceneGraphSnapshot` v1, and high-level `desktop_operate` / `desktop_artifact` MCP tools.

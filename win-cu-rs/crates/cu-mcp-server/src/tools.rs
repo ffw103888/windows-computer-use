@@ -17,7 +17,16 @@ use cu_core::journal::{Channel, WalJournal};
 use cu_core::safety::{PolicyGuard, RiskLevel};
 use cu_engine::artifact::{validate_slide_layout, ArtifactPipeline, SlideLayoutSpec};
 use cu_engine::capability::{CapabilityKind, CapabilityRouter, SemanticOperationKind};
+use cu_engine::design::{
+    audit_alignment_and_spacing, ciede2000_delta_e, sanitize_svg_markup, verify_canvas_anchors,
+    CanvasAnchor, CanvasTransform, LayoutNodeBox, PointF,
+};
 use cu_engine::txn::{ActionTxnSupervisor, ChannelExecResult, TxnOutcome, TxnRequest};
+use cu_engine::video::{
+    evaluate_render_liveness, format_cmx3600_edl, format_srt, verify_playhead_readback,
+    verify_render_output, write_open_video_artifact, EdlEvent, RationalTime, RenderLivenessSignals,
+    SubtitleCue, TimelineViewport,
+};
 
 fn capability_router() -> &'static CapabilityRouter {
     static ROUTER: OnceLock<CapabilityRouter> = OnceLock::new();
@@ -378,24 +387,39 @@ pub fn list_tools() -> Vec<Value> {
         ),
         tool_def(
             "desktop_operate",
-            "High-level v2.1 capability router, IME composition guard, and native dialog broker. Routes semantic tasks to the cheapest reliable channel (OfflineFile > COM > Plugin > CDP > UIA > Vision > GUI) without pixel guessing.",
+            "High-level capability router, IME/dialog broker, design canvas/QA, and video timeline/render supervisor.",
             json!({
-                "action": { "type": "string", "enum": ["route", "list_profiles", "ime_probe", "detect_dialog"] },
+                "action": { "type": "string", "enum": ["route", "list_profiles", "ime_probe", "detect_dialog", "canvas_map", "design_qa", "timeline_seek_calc", "render_supervise"] },
                 "app": { "type": "string" },
                 "operation": { "type": "string", "enum": ["read_artifact", "transform_artifact", "open_document", "edit_document", "export_artifact", "inspect_canvas", "edit_canvas", "inspect_timeline", "edit_timeline", "prepare_draft", "save_draft", "commit_external"] },
                 "available_channels": { "type": "array", "items": { "type": "string" } },
                 "hwnd": { "type": "integer" },
                 "process_name": { "type": "string" },
                 "title_contains": { "type": "string" },
-                "key": { "type": "string" }
+                "key": { "type": "string" },
+                "transform": { "type": "object" },
+                "document_pt": { "type": "object" },
+                "anchors": { "type": "array" },
+                "rgb_a": { "type": "array" },
+                "rgb_b": { "type": "array" },
+                "svg": { "type": "string" },
+                "nodes": { "type": "array" },
+                "expected_left_px": { "type": "integer" },
+                "expected_gap_px": { "type": "integer" },
+                "viewport": { "type": "object" },
+                "target_time": { "type": "object" },
+                "observed_time": { "type": "object" },
+                "fps": { "type": "object" },
+                "liveness": { "type": "object" },
+                "output_path": { "type": "string" }
             }),
             &["action"],
         ),
         tool_def(
             "desktop_artifact",
-            "WAL-supervised offline Office/Document artifact pipeline (CSV/XLSX/DOCX/PPTX/PDF). Generates and validates files offline with formula-injection neutralization, atomic temp-file replacement, and deterministic PPTX layout QA.",
+            "WAL-supervised offline Office & Video exchange artifact pipeline (CSV/XLSX/DOCX/PPTX/PDF/SRT/EDL).",
             json!({
-                "action": { "type": "string", "enum": ["inspect", "generate_xlsx", "generate_docx", "generate_pptx", "sanitize_csv"] },
+                "action": { "type": "string", "enum": ["inspect", "generate_xlsx", "generate_docx", "generate_pptx", "sanitize_csv", "generate_srt", "generate_edl"] },
                 "path": { "type": "string" },
                 "input_path": { "type": "string" },
                 "output_path": { "type": "string" },
@@ -405,6 +429,10 @@ pub fn list_tools() -> Vec<Value> {
                 "paragraphs": { "type": "array", "items": { "type": "string" } },
                 "slides": { "type": "array", "items": { "type": "object" } },
                 "layout_specs": { "type": "array", "items": { "type": "object" } },
+                "cues": { "type": "array", "items": { "type": "object" } },
+                "events": { "type": "array", "items": { "type": "object" } },
+                "fps": { "type": "object" },
+                "drop_frame": { "type": "boolean", "default": false },
                 "sanitize_formulas": { "type": "boolean", "default": true }
             }),
             &["action"],
@@ -1176,6 +1204,132 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                     .map_err(|e| e.to_string())?;
                     Ok(vec![Content::text(body)])
                 }
+                "canvas_map" => {
+                    let tf: CanvasTransform = serde_json::from_value(
+                        args.get("transform")
+                            .cloned()
+                            .ok_or("canvas_map requires transform")?,
+                    )
+                    .map_err(|e| format!("invalid transform: {e}"))?;
+                    let doc_pt: PointF = serde_json::from_value(
+                        args.get("document_pt")
+                            .cloned()
+                            .ok_or("canvas_map requires document_pt")?,
+                    )
+                    .map_err(|e| format!("invalid document_pt: {e}"))?;
+                    let screen_pt = tf.document_to_screen(doc_pt);
+                    let anchor_report = match args.get("anchors") {
+                        Some(v) => {
+                            let anchors: Vec<CanvasAnchor> = serde_json::from_value(v.clone())
+                                .map_err(|e| format!("invalid anchors: {e}"))?;
+                            Some(verify_canvas_anchors(&tf, &anchors, 2.0))
+                        }
+                        None => None,
+                    };
+                    let body = serde_json::to_string_pretty(&json!({
+                        "generation": tf.generation,
+                        "screen_pt": screen_pt,
+                        "anchor_verification": anchor_report
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "design_qa" => {
+                    let delta_e = match (args.get("rgb_a"), args.get("rgb_b")) {
+                        (Some(a), Some(b)) => {
+                            let ra: [u8; 3] = serde_json::from_value(a.clone())
+                                .map_err(|e| format!("invalid rgb_a: {e}"))?;
+                            let rb: [u8; 3] = serde_json::from_value(b.clone())
+                                .map_err(|e| format!("invalid rgb_b: {e}"))?;
+                            Some(ciede2000_delta_e(ra, rb))
+                        }
+                        _ => None,
+                    };
+                    let svg_report = args
+                        .get("svg")
+                        .and_then(|v| v.as_str())
+                        .map(sanitize_svg_markup);
+                    let layout_issues = match args.get("nodes") {
+                        Some(v) => {
+                            let nodes: Vec<LayoutNodeBox> = serde_json::from_value(v.clone())
+                                .map_err(|e| format!("invalid nodes: {e}"))?;
+                            let exp_l = args
+                                .get("expected_left_px")
+                                .and_then(|x| x.as_i64())
+                                .map(|x| x as i32);
+                            let exp_g = args
+                                .get("expected_gap_px")
+                                .and_then(|x| x.as_i64())
+                                .map(|x| x as i32);
+                            audit_alignment_and_spacing(&nodes, exp_l, exp_g, 0)
+                        }
+                        None => vec![],
+                    };
+                    let body = serde_json::to_string_pretty(&json!({
+                        "ciede2000_delta_e": delta_e,
+                        "svg_sanitize": svg_report,
+                        "layout_issues": layout_issues
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "timeline_seek_calc" => {
+                    let vp: TimelineViewport = serde_json::from_value(
+                        args.get("viewport")
+                            .cloned()
+                            .ok_or("timeline_seek_calc requires viewport")?,
+                    )
+                    .map_err(|e| format!("invalid viewport: {e}"))?;
+                    let target: RationalTime = serde_json::from_value(
+                        args.get("target_time")
+                            .cloned()
+                            .ok_or("timeline_seek_calc requires target_time")?,
+                    )
+                    .map_err(|e| format!("invalid target_time: {e}"))?;
+                    let fps: RationalTime = match args.get("fps") {
+                        Some(v) => serde_json::from_value(v.clone())
+                            .map_err(|e| format!("invalid fps: {e}"))?,
+                        None => RationalTime::fps_30(),
+                    };
+                    let screen_x = vp.time_to_screen_x(target)?;
+                    let readback = match args.get("observed_time") {
+                        Some(v) => {
+                            let obs: RationalTime = serde_json::from_value(v.clone())
+                                .map_err(|e| format!("invalid observed_time: {e}"))?;
+                            Some(verify_playhead_readback(target, obs, fps))
+                        }
+                        None => None,
+                    };
+                    let body = serde_json::to_string_pretty(&json!({
+                        "screen_x": screen_x,
+                        "smpte": target.to_smpte(fps, false),
+                        "frame": target.to_frames_rounded(fps),
+                        "readback_ok": readback.as_ref().map(|r| r.is_ok()),
+                        "readback_detail": readback.map(|r| format!("{r:?}"))
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "render_supervise" => {
+                    let liveness_verdict = match args.get("liveness") {
+                        Some(v) => {
+                            let sig: RenderLivenessSignals = serde_json::from_value(v.clone())
+                                .map_err(|e| format!("invalid liveness: {e}"))?;
+                            Some(evaluate_render_liveness(&sig, 180))
+                        }
+                        None => None,
+                    };
+                    let output_verify = args
+                        .get("output_path")
+                        .and_then(|v| v.as_str())
+                        .map(|p| verify_render_output(std::path::Path::new(p), 16, false));
+                    let body = serde_json::to_string_pretty(&json!({
+                        "liveness_verdict": liveness_verdict,
+                        "output_verification": output_verify
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
                 other => Err(format!("unknown desktop_operate action: {other}")),
             }
         }
@@ -1314,6 +1468,68 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                     let body = serde_json::to_string_pretty(&json!({
                         "manifest": manifest,
                         "rows_processed": rows
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "generate_srt" => {
+                    let out = args
+                        .get("output_path")
+                        .and_then(|v| v.as_str())
+                        .ok_or("generate_srt requires output_path")?;
+                    let cues: Vec<SubtitleCue> = serde_json::from_value(
+                        args.get("cues")
+                            .cloned()
+                            .ok_or("generate_srt requires cues")?,
+                    )
+                    .map_err(|e| format!("invalid cues: {e}"))?;
+                    let srt_text = format_srt(&cues);
+                    let written = write_open_video_artifact(
+                        Some(com_txn_supervisor()),
+                        &req_id,
+                        std::path::Path::new(out),
+                        &srt_text,
+                    )?;
+                    let body = serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "output_path": written,
+                        "cue_count": cues.len()
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "generate_edl" => {
+                    let out = args
+                        .get("output_path")
+                        .and_then(|v| v.as_str())
+                        .ok_or("generate_edl requires output_path")?;
+                    let title = args
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Sequence");
+                    let drop_frame = bool_arg(args, "drop_frame", false);
+                    let fps: RationalTime = match args.get("fps") {
+                        Some(v) => serde_json::from_value(v.clone())
+                            .map_err(|e| format!("invalid fps: {e}"))?,
+                        None => RationalTime::fps_30(),
+                    };
+                    let events: Vec<EdlEvent> = serde_json::from_value(
+                        args.get("events")
+                            .cloned()
+                            .ok_or("generate_edl requires events")?,
+                    )
+                    .map_err(|e| format!("invalid events: {e}"))?;
+                    let edl_text = format_cmx3600_edl(title, fps, drop_frame, &events);
+                    let written = write_open_video_artifact(
+                        Some(com_txn_supervisor()),
+                        &req_id,
+                        std::path::Path::new(out),
+                        &edl_text,
+                    )?;
+                    let body = serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "output_path": written,
+                        "event_count": events.len()
                     }))
                     .map_err(|e| e.to_string())?;
                     Ok(vec![Content::text(body)])

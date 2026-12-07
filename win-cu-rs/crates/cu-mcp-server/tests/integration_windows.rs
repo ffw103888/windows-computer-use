@@ -595,3 +595,74 @@ fn v210_desktop_operate_and_desktop_artifact_end_to_end_mcp_roundtrip() {
     assert_eq!(insp_json["valid_structure"], true);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v250_design_qa_canvas_map_timeline_and_srt_mcp_roundtrip() {
+    let ctx = make_context(1_000);
+
+    // 1. Design QA via desktop_operate(action="design_qa"): CIEDE2000 + SVG sanitize.
+    let qa = call_tool(
+        &ctx,
+        251,
+        "desktop_operate",
+        json!({
+            "action": "design_qa",
+            "rgb_a": [10, 20, 30],
+            "rgb_b": [10, 20, 30],
+            "svg": "<svg><script>evil()</script><rect width=\"10\" height=\"10\"/></svg>"
+        }),
+    );
+    assert_eq!(qa["result"]["isError"], false);
+    let qa_json: Value = serde_json::from_str(first_text(&qa)).unwrap();
+    assert!(qa_json["ciede2000_delta_e"].as_f64().unwrap() < 1e-5);
+    assert_eq!(qa_json["svg_sanitize"]["clean"], false);
+    assert!(!qa_json["svg_sanitize"]["sanitized_svg"]
+        .as_str()
+        .unwrap()
+        .contains("<script"));
+
+    // 2. Video timeline seek calc + 1-frame readback verification.
+    let tl = call_tool(
+        &ctx,
+        252,
+        "desktop_operate",
+        json!({
+            "action": "timeline_seek_calc",
+            "viewport": {
+                "start_time": { "numerator": 0, "denominator": 1 },
+                "end_time": { "numerator": 60, "denominator": 1 },
+                "x_start_px": 100,
+                "x_end_px": 1300,
+                "generation": 1
+            },
+            "target_time": { "numerator": 30, "denominator": 1 },
+            "observed_time": { "numerator": 30, "denominator": 1 },
+            "fps": { "numerator": 30, "denominator": 1 }
+        }),
+    );
+    assert_eq!(tl["result"]["isError"], false);
+    let tl_json: Value = serde_json::from_str(first_text(&tl)).unwrap();
+    assert_eq!(tl_json["screen_x"], 700);
+    assert_eq!(tl_json["smpte"], "00:00:30:00");
+    assert_eq!(tl_json["readback_ok"], true);
+
+    // 3. WAL-supervised SRT generation via desktop_artifact.
+    let dir = std::env::temp_dir().join(format!("win_cu_srt_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let srt_path = dir.join("captions.srt");
+    let srt = call_tool(
+        &ctx,
+        253,
+        "desktop_artifact",
+        json!({
+            "action": "generate_srt",
+            "output_path": srt_path.to_str().unwrap(),
+            "cues": [{ "start_ms": 0, "end_ms": 2000, "text": "Hello v2.5.0" }]
+        }),
+    );
+    assert_eq!(srt["result"]["isError"], false);
+    assert!(std::fs::read_to_string(&srt_path)
+        .unwrap()
+        .contains("00:00:00,000 --> 00:00:02,000"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

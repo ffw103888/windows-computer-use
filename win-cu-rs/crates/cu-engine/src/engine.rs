@@ -19,8 +19,11 @@ use cu_core::events::{DesktopEvent, WinEventMonitor};
 use cu_core::geometry::{CoordContext, Point, Rect, Space};
 use cu_core::hud::HudOverlay;
 use cu_core::input::{clipboard, keyboard, mouse, InputGuard, MouseButton};
+use cu_core::journal::WalJournal;
 use cu_core::safety::PolicyGuard;
 use cu_core::window::WindowManager;
+
+use crate::txn::ActionTxnSupervisor;
 
 use cu_perception::ocr::preprocess::frame_to_rgba;
 use cu_perception::ocr::{filter_text_matches, OcrEngine, WinRtOcr};
@@ -310,7 +313,8 @@ pub struct DesktopEngine {
     _events: Option<WinEventMonitor>,
     hud: Mutex<Option<HudOverlay>>,
     policy: PolicyGuard,
-    audit: AuditLog,
+    audit: Arc<AuditLog>,
+    txn: ActionTxnSupervisor,
     guard: InputGuard,
     coord: Mutex<CoordContext>,
     target_hwnd: Mutex<Option<isize>>,
@@ -348,6 +352,14 @@ impl DesktopEngine {
         })
         .ok();
 
+        let audit = Arc::new(AuditLog::new());
+        let wal_path = std::env::temp_dir()
+            .join("win-cu-rs")
+            .join("txn_journal.jsonl");
+        let journal = WalJournal::open(&wal_path).ok().map(Arc::new);
+        let txn = ActionTxnSupervisor::new(journal, Arc::clone(&audit));
+        let _recovered = txn.recover();
+
         Ok(Self {
             window_mgr,
             uia: Mutex::new(uia),
@@ -357,7 +369,8 @@ impl DesktopEngine {
             _events: events,
             hud: Mutex::new(None),
             policy: PolicyGuard::new(),
-            audit: AuditLog::new(),
+            audit,
+            txn,
             guard: InputGuard::new(),
             coord: Mutex::new(CoordContext::new(desktop_rect)),
             target_hwnd: Mutex::new(None),
@@ -365,6 +378,10 @@ impl DesktopEngine {
             frame_seq: AtomicU64::new(0),
             last_uia_elements: Mutex::new(Vec::new()),
         })
+    }
+
+    pub fn txn_supervisor(&self) -> &ActionTxnSupervisor {
+        &self.txn
     }
 
     fn maybe_show_hud(&self, rect: Rect, enabled: bool) {
@@ -989,9 +1006,38 @@ impl CuaApi for DesktopEngine {
             )));
         }
 
-        self.guard
-            .run_guarded(|g| keyboard::hotkey(&vks, g))
-            .map_err(map_err)?;
+        let txn_req = crate::txn::TxnRequest {
+            request_id: format!("hotkey-{}", self.frame_seq.load(Ordering::Relaxed)),
+            step_index: 0,
+            action_hash: cu_core::safety::action_fingerprint("hotkey", keys, fg_hwnd),
+            precondition_hash: format!("hwnd:{fg_hwnd}:proc:{fg_proc}"),
+            target_hwnd: fg_hwnd,
+            channel: cu_core::journal::Channel::InProcess,
+            risk: cu_core::safety::RiskLevel::High,
+            deadline_ms: 3000,
+            redacted_summary: format!("hotkey({keys})"),
+        };
+        let mut exec_err: Option<SandboxError> = None;
+        let outcome = self.txn.execute(txn_req, |_txn_id| {
+            match self.guard.run_guarded(|g| keyboard::hotkey(&vks, g)) {
+                Ok(()) => crate::txn::ChannelExecResult::Executed {
+                    evidence_ids: vec![],
+                    unexpected_modal: None,
+                },
+                Err(e) => {
+                    exec_err = Some(map_err(e));
+                    crate::txn::ChannelExecResult::TransientError {
+                        detail: "hotkey_send_failed".into(),
+                    }
+                }
+            }
+        });
+        if let Some(e) = exec_err {
+            return Err(e);
+        }
+        if let crate::txn::TxnOutcome::AbortedPrecondition { reason } = outcome {
+            return Err(SandboxError::Api(reason));
+        }
         Ok(ActionReport::executed(summary))
     }
 

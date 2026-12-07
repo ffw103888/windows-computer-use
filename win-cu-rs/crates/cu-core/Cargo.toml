@@ -12,6 +12,8 @@ tracing.workspace = true
 parking_lot.workspace = true
 once_cell.workspace = true
 crossbeam-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 windows-core.workspace = true
 
 [dependencies.windows]

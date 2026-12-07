@@ -128,6 +128,15 @@ impl AuditLog {
         self.entries.lock().clone()
     }
 
+    /// Return the latest hash-chain head for cross-referencing inside WAL journal Outcome records.
+    pub fn head_hash(&self) -> String {
+        self.entries
+            .lock()
+            .last()
+            .map(|e| e.entry_hash.clone())
+            .unwrap_or_else(|| "0000000000000000".to_string())
+    }
+
     /// Verify cryptographic hash-chain continuity across all retained entries.
     pub fn verify_chain(&self) -> bool {
         let list = self.entries.lock();

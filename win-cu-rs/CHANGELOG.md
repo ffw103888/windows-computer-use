@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.5.0] - 2026-12-07
+
+Stage 1 of the v2.0 roadmap: Write-Ahead Transaction Supervisor (`ActionTxnSupervisor`), CRC32 NTFS-flushed WAL `Journal`, explicit-trust `Evidence` model, and async in-place redacting `.cu_trace` `FlightRecorder`.
+
+### Added
+
+- **Write-Ahead `WalJournal` & Explicit-Trust `Evidence` (`cu-core/src/journal.rs`)**: two-phase `Intent -> FlushFileBuffers -> Execute -> Outcome -> FlushFileBuffers` WAL with `schema_version=1`, IEEE CRC32 per line, torn-tail crash recovery, `uncommitted_intents()` recovery scan, and non-`Default` `Evidence::trust` (`UserIntent | ServerPolicy | LocalState | UntrustedScreen | UntrustedDom | UntrustedDocument`).
+- **`ActionTxnSupervisor` (`cu-engine/src/txn.rs`)**: 4-tuple idempotency key `(request_id, step_index, action_hash, precondition_hash)`, frozen-request enforcement after `UnknownEffect`, negative postcondition modal checking, data-driven `RetryPolicy` (forbidding blind retries on `UnknownEffect`/`AbortedPolicy`/`AbortedPrecondition`), and bidirectional hash linking with `AuditLog` (`head_hash()`). Verified with 100-crash recovery stress test.
+- **Async `.cu_trace` `FlightRecorder` (`cu-engine/src/flight_recorder.rs`)**: mandatory in-place BGRA redaction (`redact_bgra_in_place`) BEFORE PNG encoding, `strip_sensitive_tokens` replay-prevention scrubbing (`cu_ok_*`, `pending_token`, `approval_token`, `nonce`), bounded `sync_channel(64)` writer with `dropped_frames` counter, `manifest.json` FNV-1a file hashes, and automatic 200 MB size-budget degradation to `MetadataOnly`.
+
 ## [1.0.0] - 2026-12-07
 
 Production v1.0.0 release: unified side-effect policy enforcement, pre-click TOCTOU & stale-frame guards, untrusted screen provenance framing, tamper-evident hash-chained audit ledger, and synchronized documentation.

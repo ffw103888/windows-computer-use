@@ -16,6 +16,7 @@ pub mod events;
 pub mod geometry;
 pub mod hud;
 pub mod input;
+pub mod journal;
 pub mod safety;
 pub mod window;
 
@@ -26,4 +27,8 @@ pub use events::{DesktopEvent, WinEventMonitor};
 pub use geometry::{CoordContext, NormPoint, Point, Rect, Space};
 pub use hud::HudOverlay;
 pub use input::{ClipboardSnapshot, HeldKey, InputGuard, KeyHold};
+pub use journal::{
+    Channel, CoordBasis, Evidence, EvidenceSource, Generation, JournalError, JournalRecord,
+    OutcomeKind, RecordHealth, Trust, WalJournal,
+};
 pub use window::{WindowInfo, WindowManager};

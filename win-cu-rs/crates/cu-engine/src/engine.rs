@@ -17,6 +17,7 @@ use cu_core::events::{DesktopEvent, WinEventMonitor};
 use cu_core::geometry::{CoordContext, Point, Rect, Space};
 use cu_core::hud::HudOverlay;
 use cu_core::input::{clipboard, keyboard, mouse, InputGuard, MouseButton};
+use cu_core::safety::PolicyGuard;
 use cu_core::window::WindowManager;
 
 use cu_perception::ocr::preprocess::frame_to_rgba;
@@ -24,8 +25,8 @@ use cu_perception::ocr::{filter_text_matches, OcrEngine, WinRtOcr};
 use cu_perception::types::{IconMatch, MatchSource, TextMatch, UIElement};
 use cu_perception::uia::{AdaptiveUiaCache, ScanConfig, UiaScanner, WinUiaScanner};
 use cu_perception::vision::{
-    annotate_frame, compute_frame_mad, match_template, pixel_diff, wait_region_change,
-    wait_region_settle, PixelDiffReport,
+    annotate_frame, compute_frame_mad, compute_tiled_diff, match_template, pixel_diff,
+    wait_region_change, wait_region_settle, PixelDiffReport,
 };
 
 use cu_sandbox::api::{
@@ -306,6 +307,7 @@ pub struct DesktopEngine {
     adaptive: Arc<AdaptiveUiaCache>,
     _events: Option<WinEventMonitor>,
     hud: Mutex<Option<HudOverlay>>,
+    policy: PolicyGuard,
     guard: InputGuard,
     coord: Mutex<CoordContext>,
     target_hwnd: Mutex<Option<isize>>,
@@ -350,6 +352,7 @@ impl DesktopEngine {
             adaptive,
             _events: events,
             hud: Mutex::new(None),
+            policy: PolicyGuard::new(),
             guard: InputGuard::new(),
             coord: Mutex::new(CoordContext::new(desktop_rect)),
             target_hwnd: Mutex::new(None),
@@ -371,6 +374,17 @@ impl DesktopEngine {
         if let Some(ref overlay) = *slot {
             overlay.highlight(rect, [0, 200, 255, 220], 3, Duration::from_millis(600));
         }
+    }
+
+    /// Re-query the active foreground `(hwnd, process_name)` right before input injection
+    /// to mitigate TOCTOU window switches.
+    fn foreground_policy_context(&self) -> (isize, String) {
+        if let Ok(wins) = self.window_mgr.find(None, None) {
+            if let Some(fg) = wins.into_iter().find(|w| w.is_foreground) {
+                return (fg.hwnd, fg.process_name);
+            }
+        }
+        (self.target_hwnd.lock().unwrap_or(0), String::new())
     }
 
     fn resolve_click_target(
@@ -503,15 +517,22 @@ impl CuaApi for DesktopEngine {
         let frame = self.capture.lock().capture(cap_rect).map_err(map_err)?;
         self.coord.lock().last_rect = Some(cap_rect);
 
-        let diff_pct = {
+        let (diff_pct, unchanged, tile_note) = {
             let mut prev = self.last_frame.lock();
-            let d = prev
-                .as_ref()
-                .map(|p| compute_frame_mad(p, &frame, 160) * 100.0);
+            let res = if let Some(p) = prev.as_ref() {
+                let tiled = compute_tiled_diff(p, &frame, 32, 0.04);
+                let unchanged = tiled.dirty_tiles == 0 && tiled.global_mad <= 0.0025;
+                let note = format!(
+                    "tiled_diff(max_tile={:.3},dirty_tiles={}/{})",
+                    tiled.max_tile_mad, tiled.dirty_tiles, tiled.total_tiles
+                );
+                (Some(tiled.global_mad * 100.0), unchanged, note)
+            } else {
+                (None, false, String::new())
+            };
             *prev = Some(frame.clone());
-            d
+            res
         };
-        let unchanged = diff_pct.map(|d| d <= 0.25).unwrap_or(false);
 
         let mut uia_elements: Vec<UIElement> = Vec::new();
         if include_uia {
@@ -558,7 +579,7 @@ impl CuaApi for DesktopEngine {
             png_bytes,
             diff_percent: diff_pct,
             unchanged,
-            note: String::new(),
+            note: tile_note,
         })
     }
 
@@ -825,6 +846,17 @@ impl CuaApi for DesktopEngine {
             ));
         }
 
+        let (fg_hwnd, fg_proc) = self.foreground_policy_context();
+        if let Err(block) =
+            self.policy
+                .check_type_text(text, fg_hwnd, &fg_proc, options.approval_token.as_deref())
+        {
+            return Err(SandboxError::Api(format!(
+                "POLICY_BLOCKED: {} (hwnd={}, action_hash={}, pending_token={})",
+                block.reason, block.target_hwnd, block.action_hash, block.pending_token
+            )));
+        }
+
         let act = || self.execute_type_text(text, clear_first, press_enter);
         if !options.verify {
             act()?;
@@ -872,6 +904,17 @@ impl CuaApi for DesktopEngine {
                     "win32_input_sent": false
                 }),
             ));
+        }
+
+        let (fg_hwnd, fg_proc) = self.foreground_policy_context();
+        if let Err(block) =
+            self.policy
+                .check_hotkey(keys, fg_hwnd, &fg_proc, options.approval_token.as_deref())
+        {
+            return Err(SandboxError::Api(format!(
+                "POLICY_BLOCKED: {} (hwnd={}, action_hash={}, pending_token={})",
+                block.reason, block.target_hwnd, block.action_hash, block.pending_token
+            )));
         }
 
         self.guard
@@ -1310,18 +1353,20 @@ mod tests {
         };
 
         let click = engine
-            .click(10, 10, Space::Px, "left", 1, None, dry)
+            .click(10, 10, Space::Px, "left", 1, None, dry.clone())
             .unwrap();
         assert!(click.dry_run);
         assert_eq!(click.attempts, 0);
         assert_eq!(click.preview.as_ref().unwrap()["win32_input_sent"], false);
 
-        let typed = engine.type_text("hello", false, false, dry).unwrap();
+        let typed = engine
+            .type_text("hello", false, false, dry.clone())
+            .unwrap();
         assert!(typed.dry_run);
         assert_eq!(typed.attempts, 0);
         assert_eq!(typed.preview.as_ref().unwrap()["win32_input_sent"], false);
 
-        let hotkey = engine.hotkey("ctrl+shift+p", dry).unwrap();
+        let hotkey = engine.hotkey("ctrl+shift+p", dry.clone()).unwrap();
         assert!(hotkey.dry_run);
         assert_eq!(hotkey.attempts, 0);
         assert_eq!(hotkey.preview.as_ref().unwrap()["win32_input_sent"], false);

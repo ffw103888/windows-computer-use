@@ -60,6 +60,10 @@ fn action_options(args: &Value) -> ActionOptions {
         max_retries: u32_arg(args, "max_retries", 1),
         dry_run: bool_arg(args, "dry_run", false),
         hud: bool_arg(args, "hud", false),
+        approval_token: args
+            .get("approval_token")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
     }
 }
 
@@ -197,7 +201,8 @@ pub fn list_tools() -> Vec<Value> {
                 "press_enter": { "type": "boolean", "default": false },
                 "verify": { "type": "boolean", "default": false },
                 "max_retries": { "type": "integer", "default": 1 },
-                "dry_run": { "type": "boolean", "default": false }
+                "dry_run": { "type": "boolean", "default": false },
+                "approval_token": { "type": "string", "description": "Optional one-time server approval token for POLICY_BLOCKED high-risk input." }
             }),
             &["text"],
         ),
@@ -206,7 +211,8 @@ pub fn list_tools() -> Vec<Value> {
             "Send keyboard shortcut chord (e.g. 'ctrl+s', 'ctrl+shift+p') with automatic IME off and RAII LIFO release.",
             json!({
                 "keys": { "type": "string" },
-                "dry_run": { "type": "boolean", "default": false }
+                "dry_run": { "type": "boolean", "default": false },
+                "approval_token": { "type": "string", "description": "Optional one-time server approval token for POLICY_BLOCKED high-risk hotkeys." }
             }),
             &["keys"],
         ),

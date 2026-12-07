@@ -50,7 +50,7 @@ pub struct PixelDiffSummary {
 }
 
 /// Optional safety controls shared by high-risk desktop input actions.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionOptions {
     /// Capture a local before/after ROI and retry when no visual change is detected.
     #[serde(default)]
@@ -64,6 +64,9 @@ pub struct ActionOptions {
     /// Briefly highlight the target ROI using the capture-excluded (`WDA_EXCLUDEFROMCAPTURE`) HUD.
     #[serde(default)]
     pub hud: bool,
+    /// Optional server-issued one-time approval token to authorize a `POLICY_BLOCKED` high-risk action.
+    #[serde(default)]
+    pub approval_token: Option<String>,
 }
 
 const fn default_max_retries() -> u32 {
@@ -77,6 +80,7 @@ impl Default for ActionOptions {
             max_retries: default_max_retries(),
             dry_run: false,
             hud: false,
+            approval_token: None,
         }
     }
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.0] - 2026-12-07
+
+Server-side high-risk policy guardrail with one-time approval tokens, 32x32 block-tiled frame diff, and atomic anchor-based cross-session layout memory.
+
+### Added
+
+- **Server-side high-risk `PolicyGuard` (`cu-core/src/safety.rs` & `cu-engine`)**: blocks destructive hotkeys (`Alt+F4`, `Win+R`, `Win+X`, `Shift+Delete`, `Ctrl+Shift+Esc`, `Ctrl+Alt+Del`), obfuscated/split-typed destructive commands (`rm -rf`, `format`, `powershell -e/-ec/-enc`, `iex`, fullwidth/zero-width/caret normalization + 128-char rolling per-HWND session buffer), and sensitive password-manager/credential processes. Returns `POLICY_BLOCKED` with a server-issued one-time `pending_token` bound to `(action_hash, target_hwnd, 60s TTL)` — never trusting a self-certified model boolean — and logs structured audit entries (`win_cu_audit`).
+- **32x32 block-tiled frame diff (`cu-perception/src/vision/frame_diff.rs`)**: `compute_tiled_diff` prevents small UI changes (popups, checkboxes, toasts on 3440x1440 ultrawide displays) from being diluted below a global MAD threshold, wired directly into `DesktopEngine::observe`.
+- **Atomic anchor-based `LayoutMemory` (`cu-engine/src/layout_memory.rs`)**: keys by `(exe_hash, window_class, integer_dpi, width_bucket, height_bucket, control_name)`, stores nearest-corner `AnchorEdge` + pixel offsets relative to `DWMWA_EXTENDED_FRAME_BOUNDS` for resize resilience, refuses destructive/financial controls, decays confidence on misses, enforces LRU cap (512), and persists atomically via `.tmp -> rename` with `schema_version = 1` and FNV-1a integrity verification.
+
 ## [0.4.0] - 2026-12-07
 
 End-to-end MCP exposure for per-HWND WGC capture, capture-excluded HUD highlights, `SetWinEventHook` event-driven UIA invalidation, and CorelDRAW/Office COM adapters.

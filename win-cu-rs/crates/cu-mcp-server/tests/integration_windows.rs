@@ -237,3 +237,40 @@ fn clipboard_dual_format_cf_dib_and_png_round_trips_and_restores_text() {
     assert!(formats.iter().any(|name| name == "PNG"));
     assert_eq!(png, TEST_PNG_2X2);
 }
+
+#[test]
+fn com_worker_subprocess_ping_and_job_object_kill_on_hang() {
+    use cu_adapters::{ComApp, ComWorkerClient, WorkerCallOutcome};
+    use std::path::Path;
+    use std::time::Duration;
+
+    let exe = Path::new(env!("CARGO_BIN_EXE_win-cu-mcp"));
+    let worker = ComWorkerClient::spawn(exe, ComApp::Photoshop)
+        .expect("ComWorkerClient::spawn must succeed inside Windows Job Object")
+        .with_cancel_grace(Duration::from_millis(120));
+
+    assert!(worker.is_alive());
+    assert!(
+        worker.ping(Duration::from_secs(2)),
+        "Ping -> Pong must succeed"
+    );
+
+    // Trigger a 10s hang inside the isolated worker with a 150ms call timeout + 120ms grace:
+    // must receive Started, issue Cancel, then TerminateJobObject and classify KilledAfterStart.
+    let outcome = worker.call(
+        77,
+        "__WIN_CU_TEST_SLEEP_MS__:10000",
+        Duration::from_millis(150),
+    );
+    match outcome {
+        WorkerCallOutcome::KilledAfterStart { txn_id, forensic } => {
+            assert_eq!(txn_id, 77);
+            assert!(forensic.contains("TerminateJobObject"));
+        }
+        other => panic!("expected KilledAfterStart (UnknownEffect), got {other:?}"),
+    }
+    assert!(
+        !worker.is_alive(),
+        "hung worker must be terminated cleanly via Job Object"
+    );
+}

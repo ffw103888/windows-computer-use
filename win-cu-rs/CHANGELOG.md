@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.6.0] - 2026-12-07
+
+Stage 2 of the v2.0 roadmap: Subprocess-isolated COM Worker (`win-cu-mcp.exe --com-worker`) managed by a Windows Job Object with `Started` at-most-once receipts, `CoCancelCall -> grace -> TerminateJobObject` cancellation ladder, integrity-level verification, and circuit-breaker cooldown.
+
+### Added
+
+- **Job-Object Subprocess COM Worker (`cu-adapters/src/worker.rs`, `cu-mcp-server/src/main.rs`)**: single-binary multi-mode `--com-worker --app <photoshop|coreldraw|excel|word> --parent-pid <pid> --session-nonce <nonce>` isolated inside a per-worker Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK | 2GB PROCESS_MEMORY | UILIMIT_EXITWINDOWS`) so killing a hung worker never kills user-owned Photoshop/Excel/Word processes.
+- **Zero-race handshake & non-deadlocking I/O**: worker blocks on `WorkerRequest::Handshake { nonce }` until `AssignProcessToJobObject` completes; dedicated stdout reader and stderr drain threads prevent 4 KB pipe deadlocks; `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)` suppresses blocking WER dialogs; parent-death watchdog ensures clean worker exit.
+- **At-most-once `Started` receipt & kill ladder**: timeouts before `Started` return `SafeRetryableTimeout`; timeouts after `Started` send `Cancel`, wait the grace period, then `TerminateJobObject` and return `KilledAfterStart` (`UnknownEffect`, never blindly retried).
+- **Integrity-level verification & circuit breaker**: `check_process_integrity_match` prevents medium-integrity workers from silently launching duplicate elevated COM servers; `WorkerCircuitBreaker` trips into 10-minute `Degraded` cooldown after 3 crashes in 5 minutes.
+
 ## [1.5.0] - 2026-12-07
 
 Stage 1 of the v2.0 roadmap: Write-Ahead Transaction Supervisor (`ActionTxnSupervisor`), CRC32 NTFS-flushed WAL `Journal`, explicit-trust `Evidence` model, and async in-place redacting `.cu_trace` `FlightRecorder`.

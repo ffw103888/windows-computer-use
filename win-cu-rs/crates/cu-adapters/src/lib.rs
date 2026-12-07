@@ -7,12 +7,17 @@
 pub mod coreldraw;
 pub mod office;
 pub mod photoshop;
+pub mod worker;
 
 use thiserror::Error;
 
 pub use coreldraw::CorelDrawComAdapter;
 pub use office::{OfficeApp, OfficeComAdapter};
 pub use photoshop::{probe_photoshop_com, PhotoshopComAdapter};
+pub use worker::{
+    check_process_integrity_match, run_com_worker_loop, ComApp, ComWorkerClient, WorkerCallOutcome,
+    WorkerCircuitBreaker, WorkerEvent, WorkerRequest,
+};
 
 /// Errors produced by application semantic adapters.
 #[derive(Debug, Error)]

@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.0.0] - 2026-12-07
+
+Major architecture release completing the 6-stage reliability, isolation, browser-bridge, and observability roadmap: frozen `schema_version = 1` WAL / `.cu_trace` / Native Messaging contracts, exhaustive `UnknownEffect` specification, pooled Job-Object COM Workers, stateless Chrome/Edge Native Messaging shim + MV3 OOPIF extension, 3-path pre-encode redaction, and verified SLO gates (**88/88 tests passed, 0 warnings**).
+
+### Added & Frozen (`v1.7.0` → `v2.0.0`)
+
+- **Pooled Subprocess COM Workers (`v1.7.0`, `cu-adapters/src/worker.rs`, `cu-mcp-server/src/tools.rs`)**: migrated all 4 COM adapters (`photoshop`, `coreldraw`, `excel`, `word`) in `desktop_app_script` into `ComWorkerManager` (max 4 workers, 5m idle eviction, per-app `WorkerCircuitBreaker`, `ActionTxnSupervisor` WAL + post-kill window/modal forensic report).
+- **5-Point Release-Stripped Fault Injection (`v1.7.0`, `cu-core/src/fault_inject.rs`)**: `capture_black_frame`, `worker_hang`, `foreground_steal`, `nm_port_disconnect`, `cdp_detach` — compiled out to unconditional `const fn` no-ops in release builds; added Win32 `GetProcessHandleCount` sampler.
+- **Deterministic Benchmark & SLO Harness (`v1.7.0` & `v1.9.0`, `cu-engine/src/benchmark.rs`, `tests/soak_slo.rs`)**: isolated `StableApp`, `Creative`, and `Web` suite accounting, mandatory deterministic fixture reset enforcement, `perf.jsonl` output, and isolated-process 1,000-txn WAL + Supervisor soak test proving **0 OS handle growth**.
+- **Chrome / Edge Native Messaging Bridge + MV3 Extension (`v1.8.0`, `cu-adapters/src/browser_bridge.rs`, `win-cu-nm-shim.exe`, `browser-extension/`)**: stateless `~344 KB` `win-cu-nm-shim.exe` host isolated from browser Job termination, exclusive binary stdout + 32-bit LE framing, hard `< 1_000_000` byte host->browser assertion, `allowed_origins` check, `BridgeState::{Connected, Reconnecting, Unavailable}` auto-fallback to WGC/UIA, permanent `Fetch.*` block, `onDetach`/`onDisconnect` -> `UnknownEffect`, recursive OOPIF `Target.setAutoAttach(flatten: true)`, HKCU zero-admin installer, and type-restricted overlay coordinate mapping (`<= 2px` accuracy across 4 DPI scales × bookmarks bar × zoom; no generic `css_to_screen()`).
+- **3-Path In-Place Redaction & JSON Token Scrubbing (`v1.9.0`, `cu-engine/src/flight_recorder.rs`)**: `record_frame_with_cdp_password_boxes` merges UIA `IsPassword`, CDP OOPIF `input[type=password]`/`cc-*` rects, and sensitive-process full-window masks in RAM before PNG encoding; hardened `strip_sensitive_tokens` to scrub JSON `"approval_token"`/`"pending_token"`/`"session_nonce"`/`"nonce"` and `cu_ok_*`/`cu_tok_*`/`cu_w_*` prefixes.
+- **Frozen Schemas & `UnknownEffect` Reference (`v2.0.0`, `docs/v2.0.0-schemas-and-unknown-effect.md`)**: froze `schema_version = 1` WAL, `.cu_trace` manifest, and wire contracts and documented all 7 `UnknownEffect` failure/recovery paths.
+
 ## [1.6.0] - 2026-12-07
 
 Stage 2 of the v2.0 roadmap: Subprocess-isolated COM Worker (`win-cu-mcp.exe --com-worker`) managed by a Windows Job Object with `Started` at-most-once receipts, `CoCancelCall -> grace -> TerminateJobObject` cancellation ladder, integrity-level verification, and circuit-breaker cooldown.

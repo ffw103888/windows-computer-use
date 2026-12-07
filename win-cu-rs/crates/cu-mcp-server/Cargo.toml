@@ -10,6 +10,10 @@ description = "Zero-tokio synchronous stdio JSON-RPC 2.0 MCP server (win-cu-mcp.
 name = "win-cu-mcp"
 path = "src/main.rs"
 
+[[bin]]
+name = "win-cu-nm-shim"
+path = "src/bin/win_cu_nm_shim.rs"
+
 [dependencies]
 cu-adapters = { path = "../cu-adapters" }
 cu-core = { path = "../cu-core" }

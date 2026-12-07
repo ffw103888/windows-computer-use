@@ -1,11 +1,14 @@
 ---
 name: win-cu-rs
 description: >-
-  Native Rust single-binary Windows desktop automation and UI/Design QA MCP engine
-  (`win-cu-mcp.exe`). Provides DPI-aware DWM window governance, deterministic RAII
-  `InputGuard` anti-stuck-key protection, cached UIA + WinRT OCR, rayon ZNCC icon
-  matching, persistent Rhai `desktop_run_code`, eyedropper `desktop_pick_color`,
-  heatmap-exporting `desktop_pixel_diff`, dual-format clipboard image placement, dry-run input previews, perceive-act-verify visual diagnostics, and Photoshop COM `desktop_app_script` PoC.
+  Native Rust Windows desktop automation and UI/Design QA MCP engine (`win-cu-rs` v2.0.0:
+  `win-cu-mcp.exe` + stateless Chrome/Edge `win-cu-nm-shim.exe`). Provides write-ahead
+  `ActionTxnSupervisor` + CRC32 WAL, Job-Object isolated COM Worker pool (Photoshop, CorelDRAW,
+  Excel, Word), MV3 OOPIF browser bridge, 3-path pre-encode redacting `FlightRecorder`,
+  `PolicyGuard` one-time tokens + hash-chained `AuditLog`, WGC/PrintWindow/DXGI/GDI capture,
+  32x32 tiled diff, `WDA_EXCLUDEFROMCAPTURE` HUD, DPI-aware DWM window governance, deterministic
+  RAII `InputGuard`, cached UIA + WinRT OCR, rayon ZNCC, persistent Rhai `desktop_run_code`,
+  `desktop_pick_color`, `desktop_pixel_diff`, and dual-format clipboard image placement.
 ---
 
 # win-cu-rs Playbook

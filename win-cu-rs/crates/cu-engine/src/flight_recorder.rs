@@ -69,43 +69,83 @@ pub fn redact_bgra_in_place(frame: &mut RawFrame, redact_rects_screen: &[Rect]) 
     }
 }
 
-/// Scrub server-issued one-time approval tokens / nonces from trace strings so exported traces
-/// cannot be used for replay attacks.
+/// Scrub server-issued one-time approval tokens / nonces from trace strings (both `key=value`,
+/// raw `cu_ok_*`/`cu_tok_*`/`cu_w_*`, and JSON `"key":"value"` forms) so exported traces cannot
+/// be used for replay attacks.
 pub fn strip_sensitive_tokens(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         let rest = &input[i..];
-        let matched_prefix = ["cu_ok_", "pending_token=", "approval_token=", "nonce="]
-            .iter()
-            .find(|p| rest.starts_with(*p));
 
-        if let Some(prefix) = matched_prefix {
-            if *prefix == "cu_ok_" {
-                out.push_str("[REDACTED_TOKEN]");
-                i += prefix.len();
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-')
-                {
-                    i += 1;
-                }
-            } else {
-                out.push_str(prefix);
-                out.push_str("[REDACTED]");
-                i += prefix.len();
-                while i < bytes.len()
-                    && !bytes[i].is_ascii_whitespace()
-                    && !matches!(bytes[i], b')' | b',' | b'"' | b'}' | b']')
-                {
-                    i += 1;
+        // 1. Raw token/nonce prefixes (`cu_ok_*`, `cu_tok_*`, `cu_w_*`).
+        if let Some(prefix) = ["cu_ok_", "cu_tok_", "cu_w_"]
+            .iter()
+            .find(|p| rest.starts_with(*p))
+        {
+            out.push_str("[REDACTED_TOKEN]");
+            i += prefix.len();
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-')
+            {
+                i += 1;
+            }
+            continue;
+        }
+
+        // 2. JSON string fields: `"approval_token":"..."`, `"pending_token": "..."`, `"session_nonce":"..."`, `"nonce":"..."`.
+        if let Some(json_key) = [
+            "\"approval_token\"",
+            "\"pending_token\"",
+            "\"session_nonce\"",
+            "\"nonce\"",
+        ]
+        .iter()
+        .find(|k| rest.starts_with(*k))
+        {
+            let after_key = &rest[json_key.len()..];
+            let trimmed_colon = after_key.trim_start();
+            if let Some(after_colon) = trimmed_colon.strip_prefix(':') {
+                let after_ws = after_colon.trim_start();
+                if let Some(after_quote) = after_ws.strip_prefix('"') {
+                    let consumed_prefix = input.len() - i - after_quote.len();
+                    out.push_str(&input[i..i + consumed_prefix]);
+                    out.push_str("[REDACTED_TOKEN]");
+                    i += consumed_prefix;
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        i += 1;
+                    }
+                    continue;
                 }
             }
-        } else {
-            let ch = rest.chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
         }
+
+        // 3. `key=value` log forms.
+        if let Some(prefix) = [
+            "pending_token=",
+            "approval_token=",
+            "session_nonce=",
+            "nonce=",
+        ]
+        .iter()
+        .find(|p| rest.starts_with(*p))
+        {
+            out.push_str(prefix);
+            out.push_str("[REDACTED]");
+            i += prefix.len();
+            while i < bytes.len()
+                && !bytes[i].is_ascii_whitespace()
+                && !matches!(bytes[i], b')' | b',' | b'"' | b'}' | b']')
+            {
+                i += 1;
+            }
+            continue;
+        }
+
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }
@@ -327,6 +367,28 @@ impl FlightRecorder {
                 self.dropped_frames.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+
+    /// Record a frame after MANDATORY in-place redaction merging ALL THREE redaction sources:
+    /// 1. UIA `IsPassword` rects (`uia_redact_rects`)
+    /// 2. CDP `input[type=password]` / OOPIF payment box rects (`cdp_password_rects_screen`)
+    /// 3. Sensitive-process full-window redaction (`redact_entire_window`)
+    /// All masking completes in RAM BEFORE PNG encoding or disk write.
+    pub fn record_frame_with_cdp_password_boxes(
+        &self,
+        frame_id: u64,
+        frame: RawFrame,
+        uia_redact_rects: &[Rect],
+        cdp_password_rects_screen: &[(i32, i32, i32, i32)],
+        redact_entire_window: bool,
+    ) {
+        let mut combined =
+            Vec::with_capacity(uia_redact_rects.len() + cdp_password_rects_screen.len());
+        combined.extend_from_slice(uia_redact_rects);
+        for &(l, t, r, b) in cdp_password_rects_screen {
+            combined.push(Rect::new(l, t, r, b));
+        }
+        self.record_frame(frame_id, frame, &combined, redact_entire_window);
     }
 
     /// Record a frame after MANDATORY in-place redaction of `redact_rects_screen` BEFORE encoding.

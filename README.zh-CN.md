@@ -20,9 +20,9 @@
 
 ---
 
-> **全新推出 — [win-cu-rs v0.1.0（Rust 原生单文件版）](win-cu-rs/README.md)**  
-> 彻底告别 Python 环境依赖：**2.67 MB** 单文件 win-cu-mcp.exe（零 Python / 零 tokio），内置确定性 **RAII InputGuard 防卡键**、缓存 UIA + WinRT OCR + SoM 编号红框、持久化 Rhai desktop_run_code（操作数上限 + 30s 墙钟看门狗）、设计师吸管 desktop_pick_color、设计稿走查热力图 desktop_pixel_diff 与 CF_DIB + PNG 透明通道双格式剪贴板（**41/41 单元测试全绿**，MasterGo 0px 绘图/取色与 50 轮零泄漏压测一次通过）。  
-> 👉 **[直接下载 win-cu-mcp.exe（Release v0.1.0）](https://github.com/ffw103888/windows-computer-use/releases/tag/v0.1.0)** · **[Rust 版完整说明与 17 个工具](win-cu-rs/README.md)** · **[A/B/C 真机压测基线](win-cu-rs/docs/benchmarks/v0.1.0-stress-test.md)**
+> **重磅发布 — [win-cu-rs v2.0.0（Rust 原生工业级引擎）](win-cu-rs/README.md)**  
+> 彻底告别 Python 环境依赖：**`3.1 MB`** `win-cu-mcp.exe` + **`344 KB`** 无状态 Chrome/Edge 原生桥接垫片 `win-cu-nm-shim.exe`（零 Python / 零 tokio），内置两阶段 CRC32 WAL `ActionTxnSupervisor` 事务监督器、Windows Job Object 子进程隔离 COM Worker 池（Photoshop / CorelDRAW / Excel / Word）、MV3 OOPIF 浏览器扩展桥接、写前原地三路脱敏 `FlightRecorder`、`PolicyGuard` 一次性令牌 + 哈希链 `AuditLog`、同步 per-HWND WGC 捕获、`32x32` 分块帧差、`WDA_EXCLUDEFROMCAPTURE` 点击穿透 HUD、确定性 RAII `InputGuard`、缓存 UIA + WinRT OCR + SoM、持久化 Rhai `desktop_run_code`、`desktop_pick_color`、`desktop_pixel_diff` 与 `CF_DIB + PNG` 双格式剪贴板（**88/88 测试全绿、0 警告、1,000 事务浸泡测试 0 句柄泄漏**）。  
+> 👉 **[直接下载 Release v2.0.0](https://github.com/ffw103888/windows-computer-use/releases/tag/v2.0.0)** · **[Rust 版完整说明与 18 个工具](win-cu-rs/README.md)** · **[v2.0.0 冻结协议与 UnknownEffect 规范](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)**
 
 ---
 

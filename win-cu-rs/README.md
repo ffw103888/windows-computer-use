@@ -1,43 +1,52 @@
-# `win-cu-rs` v1.0.0 — Native Rust Windows Computer Use MCP Engine
+# `win-cu-rs` v2.0.0 — Native Rust Windows Computer Use MCP Engine
 
-Zero-Python, zero-`tokio`, single-binary (`~2.9 MB`) native Rust Windows desktop automation & UI/Design QA MCP server (`win-cu-mcp.exe`).
+Zero-Python, zero-`tokio`, native Rust Windows desktop automation & UI/Design QA MCP engine shipping two minimal release binaries:
+- **`win-cu-mcp.exe`** (`~3.1 MB`): synchronous stdio JSON-RPC 2.0 MCP server + `--com-worker` Job-Object isolated COM subprocess runner.
+- **`win-cu-nm-shim.exe`** (`~344 KB`): stateless Chrome/Edge Native Messaging host shim (isolated from Chrome's exit Job Object so closing the browser never kills WAL/COM/HUD).
 
-## Architecture (6 Unidirectional Crates)
+## Architecture (6 Unidirectional Crates + MV3 Browser Extension)
 
 ```text
-cu-mcp-server  (sync stdio JSON-RPC 2.0, per-requestId CancelRegistry, reader-thread ping fast-path)
-  └─ cu-engine      (DesktopEngine: CuaApi, ActionVerdict, PolicyGuard, AuditLog, LayoutMemory)
-       ├─ cu-sandbox    (CuaApi trait + persistent Rhai runtime: 500k ops cap + 30s wall-clock watchdog)
-       ├─ cu-adapters   (Photoshop STA+IMessageFilter+CoCancelCall+$.evalFile, CorelDRAW, Excel, Word)
-       ├─ cu-perception (per-HWND AdaptiveUiaCache, WinRT OCR, rayon ZNCC, 32x32 tiled diff, SoM)
-       └─ cu-core       (4-space geometry, Per-Monitor V2 DPI, WGC/PrintWindow/DXGI/GDI, RAII InputGuard,
-                         PolicyGuard, AuditLog, SetWinEventHook, WDA_EXCLUDEFROMCAPTURE HUD)
+cu-mcp-server      (win-cu-mcp.exe MCP stdio + --com-worker | win-cu-nm-shim.exe stateless NM shim)
+  └─ cu-engine     (DesktopEngine, ActionTxnSupervisor, FlightRecorder, BenchmarkHarness, LayoutMemory)
+       ├─ cu-sandbox     (CuaApi trait + persistent Rhai runtime: 500k ops cap + 30s wall-clock watchdog)
+       ├─ cu-adapters    (ComWorkerManager + Job-Object subprocess pool for Photoshop/CorelDRAW/Excel/Word,
+       │                  BrowserBridgeCoordinator + 32-bit LE Native Messaging framing)
+       ├─ cu-perception  (per-HWND AdaptiveUiaCache, WinRT OCR, rayon ZNCC, 32x32 tiled diff, SoM)
+       └─ cu-core        (WalJournal + CRC32 + Evidence Trust, PolicyGuard, AuditLog, WGC/PrintWindow/DXGI/GDI,
+                          4-space DPI V2 geometry, RAII InputGuard, SetWinEventHook, WDA_EXCLUDEFROMCAPTURE HUD,
+                          release-stripped fault_inject)
+browser-extension/ (Chrome & Edge MV3 Service Worker + recursive OOPIF Target.setAutoAttach + HKCU installer)
 ```
 
-## Key Capabilities (v1.0.0)
+## Key Capabilities (v2.0.0)
 
-- **Capture & Perception**:
-  - Per-HWND synchronous `Windows.Graphics.Capture` (`CreateFreeThreaded` + `RemoveFrameArrived` teardown + `RowPitch` staging readback + `DWMWA_EXTENDED_FRAME_BOUNDS` crop) → `PrintWindow(PW_RENDERFULLCONTENT + WM_NULL liveness)` → `DXGI` / `GDI` fallback.
-  - `32x32` block-tiled frame diff (`compute_tiled_diff`) preventing small popups/checkboxes on `3440x1440` displays from being diluted below global MAD thresholds, plus black-frame cache protection and `frame_id` / `base_frame_id` tracking.
-  - Native `Windows.Media.Ocr` + `rayon` ZNCC template matching + per-HWND `AdaptiveUiaCache` with `SetWinEventHook` event-driven invalidation.
-- **Safety, Audit & Input Determinism**:
-  - Deterministic RAII `InputGuard` (`press()` lock-held + non-blocking `release()` + panic hook & stdin-EOF `release_held()`).
-  - Unified `PolicyGuard` covering `desktop_type` (with 128-char rolling per-HWND buffer + zero-width/fullwidth/caret normalization), `desktop_hotkey`, `desktop_clipboard`, and `desktop_app_script` (ExtendScript `system.callSystem` / `app.system()` / `.remove()`), issuing server-bound one-time approval tokens (`action_hash`, `hwnd`, 60s TTL) and permanently blocking `RiskLevel::Critical` actions (UAC `consent.exe`, `format c:`, `diskpart`, `bcdedit`).
-  - Pre-click TOCTOU (`WindowFromPoint` + `GetAncestor(GA_ROOT)`) and `expected_frame_id` stale-frame abort, untrusted screen provenance tagging (`[UNTRUSTED_DESKTOP_CONTENT]`), and tamper-evident FNV-1a hash-chained `AuditLog`.
-  - Capture-excluded click-through HUD (`WDA_EXCLUDEFROMCAPTURE`, `WM_NCHITTEST -> HTTRANSPARENT`, `WM_MOUSEACTIVATE -> MA_NOACTIVATE`).
-- **18 MCP Tools**: `desktop_windows`, `desktop_observe` (with `hwnd`), `desktop_find_text`, `desktop_click_text`, `desktop_wait_text`, `desktop_click` (`dry_run`, `verify`, `hud`, `expected_frame_id`), `desktop_type` (`dry_run`, `verify`, `approval_token`), `desktop_hotkey` (`dry_run`, `approval_token`), `desktop_drag` (`modifiers`, `dry_run`, `hud`), `desktop_scroll`, `desktop_batch`, `desktop_wait`, `desktop_clipboard` (dual-format `CF_DIB` + `PNG`), `desktop_run_code` (Rhai), `desktop_reset`, `desktop_app_script` (`photoshop`, `coreldraw`, `excel`, `word`), `desktop_pick_color`, `desktop_pixel_diff`.
+- **Write-Ahead Action Transaction Supervisor (`ActionTxnSupervisor` + `WalJournal`)**:
+  - Two-phase WAL (`Intent` -> `FlushFileBuffers` -> channel execution -> `Outcome` -> `FlushFileBuffers`), `schema_version = 1` + IEEE CRC32 per line, torn-tail crash recovery, 4-tuple idempotency `(request_id, step_index, action_hash, precondition_hash)`, negative postcondition modal guard, bidirectional hash linking with `AuditLog`, and strict `UnknownEffect` freeze semantics.
+  - Exhaustive schema & `UnknownEffect` specification: [`docs/v2.0.0-schemas-and-unknown-effect.md`](docs/v2.0.0-schemas-and-unknown-effect.md).
+- **Subprocess-Isolated Pooled COM Workers (`ComWorkerManager`)**:
+  - All 4 COM adapters (`photoshop`, `coreldraw`, `excel`, `word`) execute inside dedicated `--com-worker` subprocesses contained by per-worker Windows Job Objects (`KILL_ON_JOB_CLOSE | BREAKAWAY_OK | 2GB PROCESS_MEMORY | UILIMIT_EXITWINDOWS`) — killing a hung worker never kills user-owned Photoshop/Excel/Word processes.
+  - Zero-race `Handshake { nonce }` after `AssignProcessToJobObject`, `Started` at-most-once receipt, `Cancel -> grace -> TerminateJobObject -> KilledAfterStart (UnknownEffect)` ladder + post-kill window/modal forensic check, `TokenIntegrityLevel` mismatch guard, 5-minute idle eviction (max 4 pooled workers), and per-app `WorkerCircuitBreaker` (3 crashes/5m -> 10m `DegradedCooldown`).
+- **Chrome / Edge Native Messaging Bridge + MV3 Extension**:
+  - Stateless `win-cu-nm-shim.exe` with exclusive binary stdout, 32-bit native-endian length prefix, hard `< 1_000_000` byte host->browser assertion, and `allowed_origins` validation; HKCU zero-admin installer (`browser-extension/install-native-host.ps1`).
+  - `BrowserBridgeCoordinator` three-state machine (`Connected`, `Reconnecting`, `Unavailable`) with automatic WGC/UIA fallback, `UntrustedDom` evidence tagging, permanent `Fetch.*` prohibition, `onDetach`/`onDisconnect` -> `UnknownEffect`, recursive OOPIF `Target.setAutoAttach(flatten: true)` password-box discovery, and type-restricted overlay coordinate conversion (`<= 2px` accuracy across 4 DPI scales × bookmarks bar × zoom; no generic `css_to_screen()`).
+- **In-Place 3-Path Redacting Flight Recorder & Deterministic SLO Benchmarks**:
+  - `FlightRecorder` merges UIA `IsPassword`, CDP OOPIF `input[type=password]`/`cc-*` rects, and sensitive-process full-window masks directly on BGRA RAM BEFORE PNG encoding, strips one-time tokens/nonces in both `key=value` and JSON formats (`strip_sensitive_tokens`), hashes every trace artifact in `manifest.json`, and uses a bounded `sync_channel(64)` writer with 200 MB degradation budget.
+  - `BenchmarkHarness` evaluates isolated `StableApp`, `Creative`, and `Web` suites against v2.0 SLO gates (`unsafe_actions = 0`, `handle_growth = 0` across 1,000-txn isolated-process soak test).
+- **Capture, Perception, Safety & 18 MCP Tools**:
+  - Synchronous per-HWND `Windows.Graphics.Capture` -> `PrintWindow(PW_RENDERFULLCONTENT)` -> `DXGI` / `GDI`, `32x32` block-tiled diff, native `Windows.Media.Ocr`, `rayon` ZNCC, per-HWND `AdaptiveUiaCache` + `SetWinEventHook`, `WDA_EXCLUDEFROMCAPTURE` HUD, RAII `InputGuard`, `PolicyGuard` one-time approval tokens + `RiskLevel::Critical` AlwaysBlock, and atomic anchor-based `LayoutMemory`.
 
-## Build & Test
+## Build & Verification
 
-Toolchain: `stable-x86_64-pc-windows-gnullvm` + `llvm-mingw` (configured in `rust-toolchain.toml`, no MSVC runtime dependency).
+Toolchain: `stable-x86_64-pc-windows-gnullvm` + `llvm-mingw` (configured in `rust-toolchain.toml`, zero MSVC runtime dependency).
 
 ```powershell
 cargo fmt --all -- --check
 cargo test --workspace
-cargo build --release --bin win-cu-mcp
+cargo build --release --bins
 ```
 
-Interactive desktop acceptance test (run in a normal desktop PowerShell session):
+Interactive desktop acceptance tests (run in an active Windows desktop session):
 
 ```powershell
 cargo test -p cu-core --test v030_live_acceptance -- --ignored --nocapture

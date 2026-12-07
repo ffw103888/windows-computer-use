@@ -4,6 +4,7 @@
 //! semantically richer and safer than pixel-level input automation. v0.2 ships a
 //! Photoshop COM `DoJavaScript` proof-of-concept adapter.
 
+pub mod browser_bridge;
 pub mod coreldraw;
 pub mod office;
 pub mod photoshop;
@@ -11,6 +12,13 @@ pub mod worker;
 
 use thiserror::Error;
 
+pub use browser_bridge::{
+    check_browser_cmd_policy, css_box_to_screen_rect_restricted, read_nm_browser_message,
+    validate_cdp_method_allowed, validate_nm_origin, write_nm_host_message, BridgeCallOutcome,
+    BridgeState, BridgeWireRequest, BridgeWireResponse, BrowserBridgeCoordinator, BrowserCmd,
+    CssBox, NativeOverlayReason, NmFrameError, NodeRef, ViewportMetrics,
+    NM_MAX_HOST_TO_BROWSER_BYTES,
+};
 pub use coreldraw::CorelDrawComAdapter;
 pub use office::{OfficeApp, OfficeComAdapter};
 pub use photoshop::{probe_photoshop_com, PhotoshopComAdapter};

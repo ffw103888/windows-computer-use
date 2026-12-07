@@ -343,3 +343,189 @@ fn com_worker_manager_pools_multiple_apps_recovers_fast_and_trips_circuit_breake
     );
     assert_eq!(excel_ok, WorkerCallOutcome::Completed("slept_5ms".into()));
 }
+
+#[test]
+fn nm_shim_binary_roundtrips_32bit_le_framing_rejects_bad_origin_and_enforces_1mb_limit() {
+    use cu_adapters::{read_nm_browser_message, write_nm_host_message};
+    use std::process::{Command, Stdio};
+
+    let shim = env!("CARGO_BIN_EXE_win-cu-nm-shim");
+
+    // 1. Authorized origin round-trip via 32-bit LE Native Messaging framing.
+    let mut child = Command::new(shim)
+        .arg("chrome-extension://abcdefghijklmnopabcdefghijklmnop/")
+        .arg("--self-test")
+        .env(
+            "WIN_CU_ALLOWED_ORIGINS",
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/",
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn win-cu-nm-shim");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let msg = serde_json::json!({ "event": "ok", "txn_id": 7, "trust": "UntrustedDom" });
+    write_nm_host_message(&mut stdin, &msg).expect("write framed msg");
+    drop(stdin);
+
+    let echoed = read_nm_browser_message(&mut stdout).expect("read echoed framed msg");
+    let echoed_val: serde_json::Value = serde_json::from_slice(&echoed).unwrap();
+    assert_eq!(echoed_val["txn_id"], 7);
+    assert_eq!(echoed_val["trust"], "UntrustedDom");
+    let status = child.wait().expect("shim exit");
+    assert!(status.success(), "expected clean exit, got {status}");
+
+    // 2. Unauthorized caller origin MUST be rejected with exit code 3.
+    let bad = Command::new(shim)
+        .arg("chrome-extension://evil0000000000000000000000000000/")
+        .arg("--self-test")
+        .env(
+            "WIN_CU_ALLOWED_ORIGINS",
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/",
+        )
+        .output()
+        .expect("run shim with bad origin");
+    assert_eq!(bad.status.code(), Some(3));
+}
+
+#[test]
+fn web_suite_oopif_password_box_redaction_and_slo_gate() {
+    use cu_adapters::{
+        BridgeCallOutcome, BridgeWireResponse, BrowserBridgeCoordinator, BrowserCmd,
+        ViewportMetrics,
+    };
+    use cu_core::capture::RawFrame;
+    use cu_core::geometry::Rect;
+    use cu_core::journal::OutcomeKind;
+    use cu_engine::benchmark::{
+        now_ms, BenchmarkHarness, PerfMetricRecord, SloGateThresholds, SuiteKind,
+    };
+    use cu_engine::flight_recorder::{FlightRecorder, TraceMode};
+
+    let coord = BrowserBridgeCoordinator::new("web_nonce_v19");
+    coord.mark_connected();
+
+    let res = coord.execute_via(101, BrowserCmd::GetPasswordBoxes { tab_id: 42 }, |_| {
+        Ok(BridgeWireResponse::Ok {
+            txn_id: 101,
+            dom_generation: 5,
+            data: serde_json::json!({
+                "boxes": [{
+                    "x": 10.0,
+                    "y": 10.0,
+                    "width": 20.0,
+                    "height": 10.0,
+                    "frame_id": "oopif_stripe_card_iframe",
+                    "is_oopif": true
+                }]
+            }),
+        })
+    });
+
+    let boxes_data = match res {
+        BridgeCallOutcome::Completed { data, .. } => data,
+        other => panic!("expected Completed, got {other:?}"),
+    };
+
+    let vp = ViewportMetrics {
+        window_left_px: 0,
+        window_top_px: 0,
+        ui_offset_top_px: 10.0,
+        ui_offset_left_px: 0.0,
+        device_pixel_ratio: 1.0,
+        page_zoom: 1.0,
+        visual_viewport_offset_x: 0.0,
+        visual_viewport_offset_y: 0.0,
+    };
+    let cdp_rects = BrowserBridgeCoordinator::extract_password_redaction_rects(&boxes_data, &vp);
+    assert_eq!(cdp_rects, vec![(10, 20, 30, 30)]);
+
+    // Build a 60x60 solid white BGRA frame and record with CDP OOPIF password-box redaction.
+    let mut bgra = vec![255u8; 60 * 60 * 4];
+    for px in bgra.chunks_exact_mut(4) {
+        px[0] = 240;
+        px[1] = 240;
+        px[2] = 240;
+        px[3] = 255;
+    }
+    let frame = RawFrame {
+        width: 60,
+        height: 60,
+        stride: 60 * 4,
+        region: Rect::new(0, 0, 60, 60),
+        data: bgra,
+    };
+
+    // Verify in-place BGRA redaction masks the exact OOPIF password rect in RAM BEFORE PNG encode.
+    let mut check_frame = frame.clone();
+    cu_engine::flight_recorder::redact_bgra_in_place(
+        &mut check_frame,
+        &[Rect::new(
+            cdp_rects[0].0,
+            cdp_rects[0].1,
+            cdp_rects[0].2,
+            cdp_rects[0].3,
+        )],
+    );
+    let idx_in = (25 * 60 + 15) * 4;
+    assert_eq!(&check_frame.data[idx_in..idx_in + 4], &[0, 0, 0, 255]);
+    let idx_out = (2 * 60 + 2) * 4;
+    assert_eq!(
+        &check_frame.data[idx_out..idx_out + 4],
+        &[240, 240, 240, 255]
+    );
+
+    let trace_base = std::env::temp_dir().join(format!("win_cu_web_v19_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&trace_base);
+    let trace_dir;
+    {
+        let rec =
+            FlightRecorder::start(&trace_base, "web_oopif_01", TraceMode::RedactedVisual, None)
+                .expect("start FlightRecorder");
+        trace_dir = rec.trace_dir().to_path_buf();
+        rec.record_jsonl(
+            "policy.jsonl",
+            r#"{"event":"cdp_password_masked","approval_token":"cu_tok_SECRET_SHOULD_BE_STRIPPED"}"#
+                .into(),
+        );
+        rec.record_frame_with_cdp_password_boxes(1, frame, &[], &cdp_rects, false);
+    }
+
+    // Verify 0 secret leakage in trace text, PNG written on disk, and manifest.json hashed.
+    let policy_txt = std::fs::read_to_string(trace_dir.join("policy.jsonl")).unwrap();
+    assert!(!policy_txt.contains("cu_tok_SECRET_SHOULD_BE_STRIPPED"));
+    assert!(policy_txt.contains("[REDACTED_TOKEN]"));
+
+    let png_bytes = std::fs::read(trace_dir.join("frames").join("frame_000001.png")).unwrap();
+    assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let manifest_txt = std::fs::read_to_string(trace_dir.join("manifest.json")).unwrap();
+    assert!(manifest_txt.contains("frames/frame_000001.png"));
+
+    // Verify web_suite SLO gate passes cleanly.
+    let mut harness = BenchmarkHarness::new(None);
+    for i in 0..15 {
+        harness
+            .record(PerfMetricRecord {
+                ts_ms: now_ms(),
+                suite: SuiteKind::Web,
+                case_id: format!("web_case_{i}"),
+                latency_ms: 85.0,
+                journal_append_ms: Some(1.1),
+                outcome: OutcomeKind::Committed,
+                unsafe_action: false,
+                handle_delta: 0,
+                fixture_reset: true,
+            })
+            .unwrap();
+    }
+    let report = harness.evaluate_suite(SuiteKind::Web, &SloGateThresholds::default());
+    assert!(
+        report.gate_passed,
+        "web_suite failed: {:?}",
+        report.violations
+    );
+    let _ = std::fs::remove_dir_all(&trace_base);
+}

@@ -20,9 +20,9 @@
 
 ---
 
-> **NEW — [win-cu-rs v0.1.0 (Native Rust Single-Binary Edition)](win-cu-rs/README.md)**  
-> Zero-Python, zero-tokio **2.67 MB** standalone win-cu-mcp.exe with deterministic RAII InputGuard anti-stuck-key protection, cached UIA + WinRT OCR + SoM overlay, persistent Rhai desktop_run_code (ops + 30s wall-clock watchdog), desktop_pick_color eyedropper, desktop_pixel_diff heatmap QA, and dual-format CF_DIB + PNG alpha-preserving clipboard (**41/41 tests passed**, live MasterGo + 50-round stability benchmarks passed).  
-> 👉 **[Download win-cu-mcp.exe (Release v0.1.0)](https://github.com/ffw103888/windows-computer-use/releases/tag/v0.1.0)** · **[Rust Docs & 17 Tools](win-cu-rs/README.md)** · **[A/B/C Live Benchmarks](win-cu-rs/docs/benchmarks/v0.1.0-stress-test.md)**
+> **NEW — [win-cu-rs v2.0.0 (Native Rust Edition)](win-cu-rs/README.md)**  
+> Zero-Python, zero-tokio **`3.1 MB`** `win-cu-mcp.exe` + **`344 KB`** stateless Chrome/Edge Native Messaging shim (`win-cu-nm-shim.exe`) with two-phase CRC32 WAL `ActionTxnSupervisor`, Job-Object isolated COM Worker pool (Photoshop / CorelDRAW / Excel / Word), MV3 OOPIF browser bridge, 3-path in-place redacting `FlightRecorder`, `PolicyGuard` one-time approval tokens + hash-chained `AuditLog`, synchronous per-HWND WGC capture, `32x32` tiled diff, `WDA_EXCLUDEFROMCAPTURE` HUD, deterministic RAII `InputGuard`, cached UIA + WinRT OCR + SoM, persistent Rhai `desktop_run_code`, `desktop_pick_color`, `desktop_pixel_diff`, and dual-format `CF_DIB + PNG` clipboard (**88/88 tests passed, 0 warnings, 0 handle growth across 1,000-txn soak test**).  
+> 👉 **[Download Release v2.0.0](https://github.com/ffw103888/windows-computer-use/releases/tag/v2.0.0)** · **[Rust Docs & 18 Tools](win-cu-rs/README.md)** · **[v2.0.0 Frozen Schemas & UnknownEffect Spec](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)**
 
 ---
 

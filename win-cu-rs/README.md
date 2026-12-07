@@ -1,25 +1,41 @@
-# `win-cu-rs` v2.0.0 — Native Rust Windows Computer Use MCP Engine
+# `win-cu-rs` v3.0.0 — Native Rust Windows Desktop & Cross-App Workflow MCP OS
 
-Zero-Python, zero-`tokio`, native Rust Windows desktop automation & UI/Design QA MCP engine shipping two minimal release binaries:
-- **`win-cu-mcp.exe`** (`~3.1 MB`): synchronous stdio JSON-RPC 2.0 MCP server + `--com-worker` Job-Object isolated COM subprocess runner.
+Zero-Python, zero-`tokio`, native Rust Windows automation & multi-vertical workflow engine (**Daily Office · Design · Video Editing · Self-Media Creation**) shipping two minimal release binaries:
+- **`win-cu-mcp.exe`** (`~3.4 MB`): synchronous stdio JSON-RPC 2.0 MCP server + `--com-worker` Job-Object isolated COM subprocess runner.
 - **`win-cu-nm-shim.exe`** (`~344 KB`): stateless Chrome/Edge Native Messaging host shim (isolated from Chrome's exit Job Object so closing the browser never kills WAL/COM/HUD).
 
 ## Architecture (6 Unidirectional Crates + MV3 Browser Extension)
 
 ```text
 cu-mcp-server      (win-cu-mcp.exe MCP stdio + --com-worker | win-cu-nm-shim.exe stateless NM shim)
-  └─ cu-engine     (DesktopEngine, ActionTxnSupervisor, FlightRecorder, BenchmarkHarness, LayoutMemory)
+  └─ cu-engine     (DesktopEngine, CapabilityRouter + 11 signed AppProfiles, ArtifactPipeline,
+                    Design CanvasModel/CIEDE2000/SVG-QA, Video RationalTime/SRT-EDL/RenderSupervisor,
+                    ContentPackage/PublishBoundaryGuard, WorkflowCheckpoint/HumanHandoff/RDP-Guard,
+                    ActionTxnSupervisor, FlightRecorder, BenchmarkHarness, LayoutMemory)
        ├─ cu-sandbox     (CuaApi trait + persistent Rhai runtime: 500k ops cap + 30s wall-clock watchdog)
        ├─ cu-adapters    (ComWorkerManager + Job-Object subprocess pool for Photoshop/CorelDRAW/Excel/Word,
        │                  BrowserBridgeCoordinator + 32-bit LE Native Messaging framing)
        ├─ cu-perception  (per-HWND AdaptiveUiaCache, WinRT OCR, rayon ZNCC, 32x32 tiled diff, SoM)
-       └─ cu-core        (WalJournal + CRC32 + Evidence Trust, PolicyGuard, AuditLog, WGC/PrintWindow/DXGI/GDI,
-                          4-space DPI V2 geometry, RAII InputGuard, SetWinEventHook, WDA_EXCLUDEFROMCAPTURE HUD,
-                          release-stripped fault_inject)
+       └─ cu-core        (WalJournal + CRC32 + Evidence Trust, PolicyGuard, AuditLog, ImeBroker, DialogBroker,
+                          WGC/PrintWindow/DXGI/GDI, 4-space DPI V2 geometry, RAII InputGuard,
+                          SetWinEventHook, WDA_EXCLUDEFROMCAPTURE HUD, release-stripped fault_inject)
 browser-extension/ (Chrome & Edge MV3 Service Worker + recursive OOPIF Target.setAutoAttach + HKCU installer)
 ```
 
-## Key Capabilities (v2.0.0)
+## Key Capabilities (v3.0.0)
+
+- **Capability-First Routing (`OfflineFile > COM > Plugin > ScriptApi > CDP > UIA > Vision > GUI`)**:
+  - `CapabilityRouter` + 11 signed declarative `AppProfile`s spanning **Office** (`excel`, `word`, `powerpoint`, `wps`, `outlook`, `feishu`), **Design** (`photoshop`, `figma`), **Video** (`resolve`, `capcut`), and **Self-Media** (`xiaohongshu`); incremental `SceneGraphSnapshot` v1 compresses observations into structural deltas + targeted crop budgets.
+- **Daily Office Closed-Loop**:
+  - WAL-supervised offline `ArtifactPipeline` (100k+ row O(1)-RAM streaming CSV with formula-injection neutralization, Microsoft Office & WPS compatible OOXML `.xlsx`/`.docx`/`.pptx` generation, PDF inspection, deterministic PPTX layout QA).
+  - Win32 IMM32 Chinese `ImeBroker` (blocks accidental `Enter`/`Tab`/`Esc` during active Pinyin composition), native `DialogBroker` (`#32770` / Common Item Dialog / overwrite guard), and `DraftOnly`-default `CommunicationGuard` for email & IM.
+- **Design & Video Professional Channels**:
+  - 4-level `CanvasTransform` (`<= 2px` across 4 DPI × 3 zooms), 3-tier image pyramid, full **CIEDE2000** color delta, 1px alignment/spacing QA, BGRA alpha-fringe counter, SVG XXE/`<script>`/external-URL sanitizer, and focus-drift guarded `ClipboardOffer`.
+  - Exact `RationalTime` (23.976/29.97/30/60 fps + SMPTE), `<= 1`-frame playhead readback verification, WAL-supervised open **SRT / CMX 3600 EDL** generators, private NLE project write block, and multi-signal `RenderSupervisor` with post-render container verification.
+- **Self-Media Draft Engine & Cross-App Workflow OS**:
+  - `ContentPackage` -> multi-platform `PlatformDraft` (Xiaohongshu, Douyin, Bilibili, WeChat MP, YouTube Studio, X, Notion), `UploadState` readiness gate, `PublishBoundaryGuard` (publish disabled by default + anti-A/B-swap button verification), and multi-evidence `GroundedTarget`.
+  - Atomic checksum-sealed `WorkflowCheckpoint` (0% duplicate replay of irreversible steps), `ControlOwnership` human-takeover handoff, `SessionLease` write exclusion, and HDR / mixed-DPI / RDP reconnect recovery.
+- **Transactional Safety & Process Isolation (v2.0 Frozen Foundation)**:
 
 - **Write-Ahead Action Transaction Supervisor (`ActionTxnSupervisor` + `WalJournal`)**:
   - Two-phase WAL (`Intent` -> `FlushFileBuffers` -> channel execution -> `Outcome` -> `FlushFileBuffers`), `schema_version = 1` + IEEE CRC32 per line, torn-tail crash recovery, 4-tuple idempotency `(request_id, step_index, action_hash, precondition_hash)`, negative postcondition modal guard, bidirectional hash linking with `AuditLog`, and strict `UnknownEffect` freeze semantics.

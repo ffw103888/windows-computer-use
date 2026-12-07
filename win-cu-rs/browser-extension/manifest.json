@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "win-cu-rs Native Browser Bridge",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "High-level CDP accessibility, OOPIF password-box redaction, and safe DOM interaction bridge for win-cu-rs (no Fetch interception).",
   "permissions": [
     "debugger",

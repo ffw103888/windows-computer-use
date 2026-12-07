@@ -20,9 +20,9 @@
 
 ---
 
-> **NEW — [win-cu-rs v2.0.0 (Native Rust Edition)](win-cu-rs/README.md)**  
-> Zero-Python, zero-tokio **`3.1 MB`** `win-cu-mcp.exe` + **`344 KB`** stateless Chrome/Edge Native Messaging shim (`win-cu-nm-shim.exe`) with two-phase CRC32 WAL `ActionTxnSupervisor`, Job-Object isolated COM Worker pool (Photoshop / CorelDRAW / Excel / Word), MV3 OOPIF browser bridge, 3-path in-place redacting `FlightRecorder`, `PolicyGuard` one-time approval tokens + hash-chained `AuditLog`, synchronous per-HWND WGC capture, `32x32` tiled diff, `WDA_EXCLUDEFROMCAPTURE` HUD, deterministic RAII `InputGuard`, cached UIA + WinRT OCR + SoM, persistent Rhai `desktop_run_code`, `desktop_pick_color`, `desktop_pixel_diff`, and dual-format `CF_DIB + PNG` clipboard (**88/88 tests passed, 0 warnings, 0 handle growth across 1,000-txn soak test**).  
-> 👉 **[Download Release v2.0.0](https://github.com/ffw103888/windows-computer-use/releases/tag/v2.0.0)** · **[Rust Docs & 18 Tools](win-cu-rs/README.md)** · **[v2.0.0 Frozen Schemas & UnknownEffect Spec](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)**
+> **NEW — [win-cu-rs v3.0.0 (Native Rust Cross-App Workflow OS)](win-cu-rs/README.md)**  
+> Zero-Python, zero-tokio **`~3.4 MB`** `win-cu-mcp.exe` + **`344 KB`** stateless Chrome/Edge Native Messaging shim (`win-cu-nm-shim.exe`) engineered for **Daily Office, Design, Video Editing & Self-Media Creation**: `CapabilityRouter` + 11 signed `AppProfile`s, WAL offline `ArtifactPipeline` (100k-row streaming CSV / OOXML XLSX / DOCX / PPTX / PDF / SRT / EDL), Chinese IMM32 `ImeBroker`, `DialogBroker`, Design `CanvasModel` + CIEDE2000/SVG QA, Video `RationalTime` + `RenderSupervisor`, Self-Media `ContentPackage` + `DraftOnly` `PublishBoundaryGuard`, `WorkflowCheckpoint` + Human Handoff, Job-Object COM Worker pool, MV3 OOPIF extension, and 3-path redacting `FlightRecorder` (**111/111 tests passed, 0 warnings, 0 handle growth across 1,000-txn soak test**).  
+> 👉 **[Download Release v3.0.0](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)** · **[Rust Docs & 20 Tools](win-cu-rs/README.md)** · **[Frozen Schemas & UnknownEffect Spec](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)**
 
 ---
 

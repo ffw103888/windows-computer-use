@@ -3,12 +3,14 @@
 pub mod artifact;
 pub mod benchmark;
 pub mod capability;
+pub mod content;
 pub mod design;
 pub mod engine;
 pub mod flight_recorder;
 pub mod layout_memory;
 pub mod txn;
 pub mod video;
+pub mod workflow;
 
 pub use artifact::{
     sanitize_spreadsheet_cell, validate_slide_layout, ArtifactKind, ArtifactManifest,
@@ -22,6 +24,12 @@ pub use capability::{
     CommunicationDraft, CommunicationGuard, DraftLifecycleState, OpRisk, RouteDecision,
     SceneChange, SceneControlNode, SceneGraphSnapshot, SceneWindowNode, SemanticOperationKind,
     VisualBudgetMode,
+};
+pub use content::{
+    default_approval_requirement, guard_publish_commit, map_package_to_platform_draft,
+    verify_uploads_ready_for_draft, ApprovalRequirement, CommitButtonProbe, CommitClass,
+    ContentPackage, ContentPlatform, GroundedTarget, GroundingSource, PlatformDraft, UploadReceipt,
+    UploadState,
 };
 pub use design::{
     audit_alignment_and_spacing, ciede2000_delta_e, count_alpha_fringe_pixels, sanitize_svg_markup,
@@ -40,4 +48,10 @@ pub use video::{
     verify_playhead_readback, verify_render_output, write_open_video_artifact, EdlEvent,
     LongTaskState, RationalTime, RenderLivenessSignals, RenderLivenessVerdict,
     RenderOutputVerification, SubtitleCue, TimelineIdentity, TimelineViewport,
+};
+pub use workflow::{
+    acquire_write_lease, handle_display_or_rdp_transition, plan_workflow_resume,
+    trigger_human_handoff, ColorContext, ColorSpaceKind, ControlOwnership, DisplayEnvState,
+    DisplayRecoveryPlan, HandoffDirective, HandoffTrigger, ResumeDecision, ResumePolicy,
+    SessionLease, WorkflowCheckpoint,
 };

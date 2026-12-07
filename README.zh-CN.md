@@ -20,9 +20,9 @@
 
 ---
 
-> **重磅发布 — [win-cu-rs v2.0.0（Rust 原生工业级引擎）](win-cu-rs/README.md)**  
-> 彻底告别 Python 环境依赖：**`3.1 MB`** `win-cu-mcp.exe` + **`344 KB`** 无状态 Chrome/Edge 原生桥接垫片 `win-cu-nm-shim.exe`（零 Python / 零 tokio），内置两阶段 CRC32 WAL `ActionTxnSupervisor` 事务监督器、Windows Job Object 子进程隔离 COM Worker 池（Photoshop / CorelDRAW / Excel / Word）、MV3 OOPIF 浏览器扩展桥接、写前原地三路脱敏 `FlightRecorder`、`PolicyGuard` 一次性令牌 + 哈希链 `AuditLog`、同步 per-HWND WGC 捕获、`32x32` 分块帧差、`WDA_EXCLUDEFROMCAPTURE` 点击穿透 HUD、确定性 RAII `InputGuard`、缓存 UIA + WinRT OCR + SoM、持久化 Rhai `desktop_run_code`、`desktop_pick_color`、`desktop_pixel_diff` 与 `CF_DIB + PNG` 双格式剪贴板（**88/88 测试全绿、0 警告、1,000 事务浸泡测试 0 句柄泄漏**）。  
-> 👉 **[直接下载 Release v2.0.0](https://github.com/ffw103888/windows-computer-use/releases/tag/v2.0.0)** · **[Rust 版完整说明与 18 个工具](win-cu-rs/README.md)** · **[v2.0.0 冻结协议与 UnknownEffect 规范](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)**
+> **重磅发布 — [win-cu-rs v3.0.0（Rust 原生跨应用工作流引擎）](win-cu-rs/README.md)**  
+> 彻底告别 Python 环境依赖：**`~3.4 MB`** `win-cu-mcp.exe` + **`344 KB`** 无状态 Chrome/Edge 原生桥接垫片 `win-cu-nm-shim.exe`（零 Python / 零 tokio），全面覆盖**日常办公 · 设计工作 · 视频剪辑 · 自媒体创作**四大高频实战场景：内置 `CapabilityRouter` + 11 套签名 `AppProfile`、WAL 监督离线 `ArtifactPipeline`（10 万行流式 CSV 防公式注入 / Office & WPS 兼容 OOXML XLSX·DOCX·PPTX / PDF / SRT·EDL）、中文 IMM32 `ImeBroker`、原生 `DialogBroker`、设计 `CanvasModel` + CIEDE2000/SVG 安全 QA、视频精确有理时间码 + `RenderSupervisor`、自媒体 `ContentPackage` + 默认 `DraftOnly` 防 A/B 漂移 `PublishBoundaryGuard`、`WorkflowCheckpoint` 断点续跑 + 人机接管、Job Object COM Worker 池、MV3 OOPIF 扩展与三路写前脱敏 `FlightRecorder`（**111/111 测试全绿、0 警告、1,000 事务浸泡 0 句柄泄漏**）。  
+> 👉 **[直接下载 Release v3.0.0](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)** · **[Rust 版完整说明与 20 个工具](win-cu-rs/README.md)** · **[冻结协议与 UnknownEffect 规范](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)**
 
 ---
 

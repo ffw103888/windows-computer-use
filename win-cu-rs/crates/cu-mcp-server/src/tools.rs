@@ -17,6 +17,10 @@ use cu_core::journal::{Channel, WalJournal};
 use cu_core::safety::{PolicyGuard, RiskLevel};
 use cu_engine::artifact::{validate_slide_layout, ArtifactPipeline, SlideLayoutSpec};
 use cu_engine::capability::{CapabilityKind, CapabilityRouter, SemanticOperationKind};
+use cu_engine::content::{
+    guard_publish_commit, map_package_to_platform_draft, verify_uploads_ready_for_draft,
+    CommitButtonProbe, CommitClass, ContentPackage, ContentPlatform, UploadReceipt,
+};
 use cu_engine::design::{
     audit_alignment_and_spacing, ciede2000_delta_e, sanitize_svg_markup, verify_canvas_anchors,
     CanvasAnchor, CanvasTransform, LayoutNodeBox, PointF,
@@ -26,6 +30,9 @@ use cu_engine::video::{
     evaluate_render_liveness, format_cmx3600_edl, format_srt, verify_playhead_readback,
     verify_render_output, write_open_video_artifact, EdlEvent, RationalTime, RenderLivenessSignals,
     SubtitleCue, TimelineViewport,
+};
+use cu_engine::workflow::{
+    plan_workflow_resume, trigger_human_handoff, HandoffTrigger, WorkflowCheckpoint,
 };
 
 fn capability_router() -> &'static CapabilityRouter {
@@ -387,9 +394,9 @@ pub fn list_tools() -> Vec<Value> {
         ),
         tool_def(
             "desktop_operate",
-            "High-level capability router, IME/dialog broker, design canvas/QA, and video timeline/render supervisor.",
+            "High-level v3.0 capability router, IME/dialog broker, design canvas/QA, video timeline/render supervisor, self-media draft/publish guard, and workflow checkpoint/handoff.",
             json!({
-                "action": { "type": "string", "enum": ["route", "list_profiles", "ime_probe", "detect_dialog", "canvas_map", "design_qa", "timeline_seek_calc", "render_supervise"] },
+                "action": { "type": "string", "enum": ["route", "list_profiles", "ime_probe", "detect_dialog", "canvas_map", "design_qa", "timeline_seek_calc", "render_supervise", "content_draft", "publish_guard", "workflow_resume", "handoff"] },
                 "app": { "type": "string" },
                 "operation": { "type": "string", "enum": ["read_artifact", "transform_artifact", "open_document", "edit_document", "export_artifact", "inspect_canvas", "edit_canvas", "inspect_timeline", "edit_timeline", "prepare_draft", "save_draft", "commit_external"] },
                 "available_channels": { "type": "array", "items": { "type": "string" } },
@@ -411,7 +418,17 @@ pub fn list_tools() -> Vec<Value> {
                 "observed_time": { "type": "object" },
                 "fps": { "type": "object" },
                 "liveness": { "type": "object" },
-                "output_path": { "type": "string" }
+                "output_path": { "type": "string" },
+                "package": { "type": "object" },
+                "platform": { "type": "string" },
+                "account_fingerprint": { "type": "string" },
+                "uploads": { "type": "array" },
+                "intended_commit": { "type": "string" },
+                "button_probe": { "type": "object" },
+                "expected_generation": { "type": "integer" },
+                "approval_token": { "type": "string" },
+                "checkpoint_path": { "type": "string" },
+                "trigger": { "type": "string" }
             }),
             &["action"],
         ),
@@ -1326,6 +1343,104 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                     let body = serde_json::to_string_pretty(&json!({
                         "liveness_verdict": liveness_verdict,
                         "output_verification": output_verify
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "content_draft" => {
+                    let pkg: ContentPackage = serde_json::from_value(
+                        args.get("package")
+                            .cloned()
+                            .ok_or("content_draft requires package")?,
+                    )
+                    .map_err(|e| format!("invalid package: {e}"))?;
+                    let platform: ContentPlatform = serde_json::from_value(
+                        args.get("platform")
+                            .cloned()
+                            .ok_or("content_draft requires platform")?,
+                    )
+                    .map_err(|e| format!("invalid platform: {e}"))?;
+                    let account = args
+                        .get("account_fingerprint")
+                        .and_then(|v| v.as_str())
+                        .ok_or("content_draft requires account_fingerprint")?;
+                    let uploads: Vec<UploadReceipt> = match args.get("uploads") {
+                        Some(v) => serde_json::from_value(v.clone())
+                            .map_err(|e| format!("invalid uploads: {e}"))?,
+                        None => vec![],
+                    };
+                    let draft = map_package_to_platform_draft(&pkg, platform, account, uploads);
+                    let uploads_ready = verify_uploads_ready_for_draft(&draft);
+                    let body = serde_json::to_string_pretty(&json!({
+                        "draft": draft,
+                        "uploads_ready": uploads_ready.is_ok(),
+                        "upload_block_reason": uploads_ready.err()
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "publish_guard" => {
+                    let intended: CommitClass = serde_json::from_value(
+                        args.get("intended_commit")
+                            .cloned()
+                            .ok_or("publish_guard requires intended_commit")?,
+                    )
+                    .map_err(|e| format!("invalid intended_commit: {e}"))?;
+                    let probe: CommitButtonProbe = serde_json::from_value(
+                        args.get("button_probe")
+                            .cloned()
+                            .ok_or("publish_guard requires button_probe")?,
+                    )
+                    .map_err(|e| format!("invalid button_probe: {e}"))?;
+                    let expected_account = args
+                        .get("account_fingerprint")
+                        .and_then(|v| v.as_str())
+                        .ok_or("publish_guard requires account_fingerprint")?;
+                    let expected_gen = args
+                        .get("expected_generation")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(probe.page_generation);
+                    let token = args.get("approval_token").and_then(|v| v.as_str());
+                    let check = guard_publish_commit(
+                        intended,
+                        &probe,
+                        expected_account,
+                        expected_gen,
+                        token,
+                    );
+                    let body = serde_json::to_string_pretty(&json!({
+                        "allowed": check.is_ok(),
+                        "block_reason": check.err()
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "workflow_resume" => {
+                    let p = args
+                        .get("checkpoint_path")
+                        .and_then(|v| v.as_str())
+                        .ok_or("workflow_resume requires checkpoint_path")?;
+                    let ckpt = WorkflowCheckpoint::load_verified(std::path::Path::new(p))?;
+                    let decision = plan_workflow_resume(&ckpt)?;
+                    let body = serde_json::to_string_pretty(&json!({
+                        "workflow_id": ckpt.workflow_id,
+                        "decision": decision
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "handoff" => {
+                    let trig: HandoffTrigger = serde_json::from_value(
+                        args.get("trigger")
+                            .cloned()
+                            .unwrap_or_else(|| json!("human_mouse_moved")),
+                    )
+                    .map_err(|e| format!("invalid trigger: {e}"))?;
+                    let released = api.release_held();
+                    let directive = trigger_human_handoff(trig);
+                    let body = serde_json::to_string_pretty(&json!({
+                        "released_modifiers": released,
+                        "directive": directive
                     }))
                     .map_err(|e| e.to_string())?;
                     Ok(vec![Content::text(body)])

@@ -666,3 +666,71 @@ fn v250_design_qa_canvas_map_timeline_and_srt_mcp_roundtrip() {
         .contains("00:00:00,000 --> 00:00:02,000"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v300_content_draft_publish_guard_and_human_handoff_mcp_roundtrip() {
+    let ctx = make_context(1_000);
+
+    // 1. ContentPackage -> Xiaohongshu draft mapping & upload-ready verification.
+    let draft = call_tool(
+        &ctx,
+        301,
+        "desktop_operate",
+        json!({
+            "action": "content_draft",
+            "platform": "xiaohongshu",
+            "account_fingerprint": "creator_01",
+            "package": {
+                "package_id": "pkg_v3",
+                "revision": 1,
+                "title": "win-cu-rs v3.0 实战",
+                "body_text": "多平台草稿自动映射，默认严禁误发。",
+                "tags": ["Rust", "效率"],
+                "media_hashes": ["m1"],
+                "cover_hash": "c1",
+                "schedule_iso": null
+            },
+            "uploads": [
+                { "media_hash": "m1", "state": { "state": "ready" }, "platform_asset_id": "asset_1" }
+            ]
+        }),
+    );
+    assert_eq!(draft["result"]["isError"], false);
+    let draft_json: Value = serde_json::from_str(first_text(&draft)).unwrap();
+    assert_eq!(draft_json["uploads_ready"], true);
+
+    // 2. Publish guard blocks accidental A/B-swapped "发布" button when SaveDraft intended!
+    let guard = call_tool(
+        &ctx,
+        302,
+        "desktop_operate",
+        json!({
+            "action": "publish_guard",
+            "intended_commit": "save_draft",
+            "account_fingerprint": "creator_01",
+            "expected_generation": 9,
+            "button_probe": {
+                "visible_text": "立即发布",
+                "aria_role": "button",
+                "page_url": "https://creator.xiaohongshu.com/publish/publish",
+                "account_fingerprint": "creator_01",
+                "page_generation": 9
+            }
+        }),
+    );
+    assert_eq!(guard["result"]["isError"], false);
+    let guard_json: Value = serde_json::from_str(first_text(&guard)).unwrap();
+    assert_eq!(guard_json["allowed"], false);
+
+    // 3. Human handoff releases modifiers and transitions to Human ownership.
+    let handoff = call_tool(
+        &ctx,
+        303,
+        "desktop_operate",
+        json!({ "action": "handoff", "trigger": "human_mouse_moved" }),
+    );
+    assert_eq!(handoff["result"]["isError"], false);
+    let h_json: Value = serde_json::from_str(first_text(&handoff)).unwrap();
+    assert_eq!(h_json["directive"]["new_ownership"], "human");
+    assert_eq!(h_json["directive"]["release_all_modifiers"], true);
+}

@@ -1,14 +1,15 @@
 ---
 name: win-cu-rs
 description: >-
-  Native Rust Windows desktop automation and UI/Design QA MCP engine (`win-cu-rs` v2.0.0:
-  `win-cu-mcp.exe` + stateless Chrome/Edge `win-cu-nm-shim.exe`). Provides write-ahead
-  `ActionTxnSupervisor` + CRC32 WAL, Job-Object isolated COM Worker pool (Photoshop, CorelDRAW,
-  Excel, Word), MV3 OOPIF browser bridge, 3-path pre-encode redacting `FlightRecorder`,
-  `PolicyGuard` one-time tokens + hash-chained `AuditLog`, WGC/PrintWindow/DXGI/GDI capture,
-  32x32 tiled diff, `WDA_EXCLUDEFROMCAPTURE` HUD, DPI-aware DWM window governance, deterministic
-  RAII `InputGuard`, cached UIA + WinRT OCR, rayon ZNCC, persistent Rhai `desktop_run_code`,
-  `desktop_pick_color`, `desktop_pixel_diff`, and dual-format clipboard image placement.
+  Native Rust Windows desktop automation & cross-app workflow MCP OS (`win-cu-rs` v3.0.0:
+  `win-cu-mcp.exe` + stateless Chrome/Edge `win-cu-nm-shim.exe`). Provides capability-routed
+  execution (`OfflineFile > COM > Plugin > CDP > UIA > Vision > GUI`), WAL offline
+  `ArtifactPipeline` (CSV/XLSX/DOCX/PPTX/PDF/SRT/EDL), Chinese `ImeBroker`, `DialogBroker`,
+  Design `CanvasModel` + CIEDE2000/SVG QA, Video `RationalTime` + `RenderSupervisor`,
+  Self-Media `ContentPackage` + `DraftOnly` `PublishBoundaryGuard`, `WorkflowCheckpoint` +
+  Human Handoff, `ActionTxnSupervisor` + CRC32 WAL, Job-Object COM Worker pool, MV3 OOPIF
+  browser bridge, 3-path pre-encode redacting `FlightRecorder`, `PolicyGuard`, WGC capture,
+  `WDA_EXCLUDEFROMCAPTURE` HUD, and deterministic RAII `InputGuard`.
 ---
 
 # win-cu-rs Playbook

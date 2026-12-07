@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.0.0] - 2026-12-07
+
+Major cross-application workflow OS release completing the entire Fable 5.2 `v2.1 → v3.0` roadmap for **Daily Office, Design, Video Editing, and Self-Media Content Creation** with **111/111 tests passing, 0 warnings**, and SHA-256 verified dual release binaries.
+
+### Added (`v3.0.0`)
+
+- **Self-Media & Multi-Platform Content Engine (`cu-engine/src/content.rs`)**:
+  - Unified `ContentPackage` -> `PlatformDraft` mapper for **Xiaohongshu, Douyin, Bilibili, WeChat MP, YouTube Studio, X, and Notion** enforcing title/tag limits cleanly without altering content semantics.
+  - `UploadState` state machine (`Selected -> Reading -> Uploading -> ServerProcessing -> Ready`) refusing `SaveDraft` until all media finish server processing.
+  - `PublishBoundaryGuard` structurally separating `SaveDraft` from `PublishNow`/`SchedulePublish` (publish disabled by default!) with pre-click A/B-test semantic drift defense (blocks when button text unexpectedly swaps to `"发布"` / `"Publish"`).
+  - Multi-evidence `GroundedTarget` (`GroundingSource` fusion + `safe_interior_point`) rejecting single-visual high-risk execution.
+- **Cross-App Long-Task OS (`cu-engine/src/workflow.rs`)**:
+  - Atomic checksum-sealed `WorkflowCheckpoint` store resuming strictly from postcondition-verified steps while skipping already-completed `irreversible_completed_steps` (`0%` duplicate side effects) and blocking blind resume when `pending_unknown_txns` exist.
+  - Human-Agent `ControlOwnership` (`Agent | Human | SharedObserveOnly`) handoff protocol releasing all held modifiers, freezing active transactions, and requiring full re-observation before resuming, plus `SessionLease` (`Observe | AgentWrite | HumanWrite`) preventing concurrent COM/Plugin + Human GUI document writes.
+  - `ColorContext` & `DisplayEnvironmentGuard` for HDR/mixed-DPI/RDP reconnect recovery (incrementing `display_generation` + `dpi_generation`, rebuilding capture, clearing `LayoutMemory` hot cache, aborting pending inputs).
+- **Zero-Bloat MCP Surface**: exposed `content_draft`, `publish_guard`, `workflow_resume`, and `handoff` under `desktop_operate` (still 20 tools total, 100% backward compatible).
+
 ## [2.5.0] - 2026-12-07
 
 Stage 2 of the Fable 5.2 `v2.1 → v3.0` workflow roadmap: Design & Video Professional Channels (`CanvasModel` 4-level coordinates, 3-tier image pyramid, deterministic CIEDE2000/alignment/spacing/SVG-security Design QA, `RationalTime` `TimelineModel`, open SRT/EDL exchange generators, private project write guard, and multi-signal `RenderSupervisor`).

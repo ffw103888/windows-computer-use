@@ -20,6 +20,12 @@
 
 ---
 
+> **全新推出 — [win-cu-rs v0.1.0（Rust 原生单文件版）](win-cu-rs/README.md)**  
+> 彻底告别 Python 环境依赖：**2.67 MB** 单文件 win-cu-mcp.exe（零 Python / 零 tokio），内置确定性 **RAII InputGuard 防卡键**、缓存 UIA + WinRT OCR + SoM 编号红框、持久化 Rhai desktop_run_code（操作数上限 + 30s 墙钟看门狗）、设计师吸管 desktop_pick_color、设计稿走查热力图 desktop_pixel_diff 与 CF_DIB + PNG 透明通道双格式剪贴板（**41/41 单元测试全绿**，MasterGo 0px 绘图/取色与 50 轮零泄漏压测一次通过）。  
+> 👉 **[直接下载 win-cu-mcp.exe（Release v0.1.0）](https://github.com/ffw103888/windows-computer-use/releases/tag/v0.1.0)** · **[Rust 版完整说明与 17 个工具](win-cu-rs/README.md)** · **[A/B/C 真机压测基线](win-cu-rs/docs/benchmarks/v0.1.0-stress-test.md)**
+
+---
+
 ## 15 秒全能力实机演示（日常 UIA 软件 + 零 UIA 虚幻引擎 UE 5.5）
 
 下方为 **100% 实机自主运行录制 + 实时 `cua` 指令 HUD** —— **46 框原生 UIA 控件编号 → 1 轮 REPL 跨软件运算写中文 → 1.4 ms 系统弹窗秒拦截 → 零控件 UE 5.5 实时改 3D 场景、编译蓝图、纯 Pillow 图标进游戏与相对鼠标开火**：

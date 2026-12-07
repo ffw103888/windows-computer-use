@@ -20,6 +20,12 @@
 
 ---
 
+> **NEW — [win-cu-rs v0.1.0 (Native Rust Single-Binary Edition)](win-cu-rs/README.md)**  
+> Zero-Python, zero-tokio **2.67 MB** standalone win-cu-mcp.exe with deterministic RAII InputGuard anti-stuck-key protection, cached UIA + WinRT OCR + SoM overlay, persistent Rhai desktop_run_code (ops + 30s wall-clock watchdog), desktop_pick_color eyedropper, desktop_pixel_diff heatmap QA, and dual-format CF_DIB + PNG alpha-preserving clipboard (**41/41 tests passed**, live MasterGo + 50-round stability benchmarks passed).  
+> 👉 **[Download win-cu-mcp.exe (Release v0.1.0)](https://github.com/ffw103888/windows-computer-use/releases/tag/v0.1.0)** · **[Rust Docs & 17 Tools](win-cu-rs/README.md)** · **[A/B/C Live Benchmarks](win-cu-rs/docs/benchmarks/v0.1.0-stress-test.md)**
+
+---
+
 ## 15s Live Showcase (Everyday UIA Apps + Zero-UIA Unreal Engine 5.5)
 
 100% live autonomous execution recorded with real-time `cua` commands — **native 46-box UIA Set-of-Marks → 1-turn REPL cross-app control → 1.4 ms OS modal guard → zero-UIA Unreal Engine 5.5 live 3D Transform, Blueprint compile, pure-Pillow icon Play & relative-mouse PIE**:

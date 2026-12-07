@@ -12,4 +12,5 @@ cu-perception = { path = "../cu-perception" }
 cu-sandbox = { path = "../cu-sandbox" }
 parking_lot.workspace = true
 tracing.workspace = true
+serde_json.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }

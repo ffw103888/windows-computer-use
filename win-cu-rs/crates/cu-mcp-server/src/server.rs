@@ -1,6 +1,8 @@
 //! Synchronous line-delimited stdio JSON-RPC 2.0 MCP server loop.
 
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 
 use serde_json::{json, Value};
 
@@ -79,30 +81,86 @@ pub fn handle_line(line: &str, ctx: &ToolContext) -> Option<Response> {
     }
 }
 
-/// Run the blocking stdio MCP JSON-RPC loop until EOF.
-pub fn run_stdio<R: BufRead, W: Write>(
+/// Shared cancellation state updated by the reader thread on `notifications/cancelled`.
+#[derive(Debug, Default, Clone)]
+pub struct CancelState {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancelState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn request_cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub fn reset(&self) {
+        self.cancelled.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Inspect a JSON-RPC notification line for MCP `notifications/cancelled`.
+pub fn check_cancel_notification(line: &str, cancel: &CancelState) -> bool {
+    if let Ok(req) = serde_json::from_str::<Request>(line) {
+        if req.id.is_none() && req.method == "notifications/cancelled" {
+            cancel.request_cancel();
+            return true;
+        }
+    }
+    false
+}
+
+/// Run the 2-thread (Reader + Worker) cancelable stdio MCP JSON-RPC loop until EOF (zero tokio).
+pub fn run_stdio<R: BufRead + Send + 'static, W: Write>(
     mut reader: R,
     mut writer: W,
     ctx: &ToolContext,
 ) -> std::io::Result<()> {
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
-            break;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(resp) = handle_line(trimmed, ctx) {
+    let (tx, rx) = mpsc::channel::<String>();
+    let cancel = CancelState::new();
+    let cancel_reader = cancel.clone();
+
+    let reader_handle = std::thread::Builder::new()
+        .name("win-cu-mcp-reader".into())
+        .spawn(move || -> std::io::Result<()> {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line)?;
+                if n == 0 {
+                    break;
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if check_cancel_notification(trimmed, &cancel_reader) {
+                    continue;
+                }
+                if tx.send(trimmed.to_string()).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        })?;
+
+    for trimmed in rx {
+        cancel.reset();
+        if let Some(resp) = handle_line(&trimmed, ctx) {
             let encoded = serde_json::to_string(&resp)
                 .unwrap_or_else(|e| format!("{{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{{\"code\":-32603,\"message\":\"{e}\"}}}}"));
             writeln!(writer, "{encoded}")?;
             writer.flush()?;
         }
     }
+
+    let _ = reader_handle.join();
     Ok(())
 }
 
@@ -111,7 +169,9 @@ mod tests {
     use super::*;
     use cu_core::geometry::{Point, Rect, Space};
     use cu_perception::types::{IconMatch, TextMatch};
-    use cu_sandbox::api::{CuaApi, Observation, PixelDiffSummary, WindowSummary};
+    use cu_sandbox::api::{
+        ActionOptions, ActionReport, CuaApi, Observation, PixelDiffSummary, WindowSummary,
+    };
     use cu_sandbox::error::SandboxResult;
     use cu_sandbox::RhaiRuntime;
     use parking_lot::Mutex;
@@ -164,17 +224,24 @@ mod tests {
             _: &str,
             _: u32,
             _: Option<u32>,
-        ) -> SandboxResult<String> {
-            Ok("ok".into())
+            _: ActionOptions,
+        ) -> SandboxResult<ActionReport> {
+            Ok(ActionReport::executed("ok".into()))
         }
         fn click_text(&self, _: &str, _: Option<Rect>, _: bool) -> SandboxResult<String> {
             Ok("ok".into())
         }
-        fn type_text(&self, _: &str, _: bool, _: bool) -> SandboxResult<String> {
-            Ok("ok".into())
+        fn type_text(
+            &self,
+            _: &str,
+            _: bool,
+            _: bool,
+            _: ActionOptions,
+        ) -> SandboxResult<ActionReport> {
+            Ok(ActionReport::executed("ok".into()))
         }
-        fn hotkey(&self, _: &str) -> SandboxResult<String> {
-            Ok("ok".into())
+        fn hotkey(&self, _: &str, _: ActionOptions) -> SandboxResult<ActionReport> {
+            Ok(ActionReport::executed("ok".into()))
         }
         fn drag(
             &self,
@@ -184,8 +251,9 @@ mod tests {
             _: &str,
             _: &[String],
             _: u64,
-        ) -> SandboxResult<String> {
-            Ok("ok".into())
+            _: ActionOptions,
+        ) -> SandboxResult<ActionReport> {
+            Ok(ActionReport::executed("ok".into()))
         }
         fn scroll(&self, _: i32, _: i32) -> SandboxResult<String> {
             Ok("ok".into())
@@ -266,7 +334,7 @@ mod tests {
 
         let list = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, &ctx).unwrap();
         let tools = list.result.unwrap()["tools"].as_array().unwrap().len();
-        assert_eq!(tools, 17);
+        assert_eq!(tools, 18);
 
         let call = handle_line(
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_pick_color","arguments":{"x":10,"y":20,"space":"px"}}}"#,

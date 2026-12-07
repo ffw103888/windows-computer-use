@@ -1,12 +1,14 @@
 {
   "name": "win-cu-rs",
   "displayName": "Windows Computer Use (Rust Native)",
-  "version": "0.1.0",
-  "description": "Zero-Python single-binary native Rust Windows desktop automation & UI/Design QA MCP engine (DXGI/GDI capture, RAII InputGuard anti-stuck-key, cached UIA + adaptive zero-UIA learning, WinRT OCR, rayon ZNCC icon matching, persistent Rhai desktop_run_code, eyedropper & pixel diff).",
+  "version": "0.2.0",
+  "description": "Zero-Python single-binary native Rust Windows desktop automation & UI/Design QA MCP engine (DXGI/GDI capture, RAII InputGuard anti-stuck-key, cached UIA + adaptive zero-UIA learning, WinRT OCR, rayon ZNCC icon matching, persistent Rhai desktop_run_code, eyedropper & pixel diff, dry-run input previews, perceive-act-verify, and Photoshop COM app scripting PoC).",
   "suggestedPrompts": [
     "列出当前桌面打开的所有窗口并检查是否存在 ADMIN_UIPI_BLOCKED 提权窗口",
     "用 desktop_pick_color 吸取屏幕指定像素的精确 RGB/#RRGGBB 色值",
     "用 desktop_pixel_diff 对比设计稿区域与浏览器渲染区域的像素差异",
-    "用 desktop_run_code 编写一段 Rhai 脚本批量完成多步桌面操作"
+    "用 desktop_run_code 编写一段 Rhai 脚本批量完成多步桌面操作",
+    "用 desktop_click(dry_run=true) 预览高风险点击，或用 verify=true 自动验证视觉反馈",
+    "用 desktop_app_script(app=photoshop, dry_run=true) 预览 Photoshop JSX 脚本"
   ]
 }

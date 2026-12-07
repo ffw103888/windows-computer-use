@@ -1,21 +1,27 @@
-//! Thread-safe adaptive zero-UIA learning state machine.
+//! Thread-safe adaptive zero-UIA learning state machine with TTL expiration.
 //!
 //! Learns per `(pid, class_name)` whether a custom-rendered GPU window (UE5, Blender, PS, CDR)
-//! exposes 0 UIA elements across 2 consecutive full-window scans, then automatically skips
-//! scanning the main HWND while still scanning same-PID popups and native file dialogs.
+//! exposes 0 UIA elements across 2 consecutive full-window scans, then temporarily skips
+//! scanning the main HWND for `ttl` (default 60s) while still scanning same-PID popups and
+//! native file dialogs. TTL expiration prevents permanently blacklisting Chromium/Electron
+//! windows whose accessibility tree is lazy-loaded.
 
 use parking_lot::Mutex;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+const DEFAULT_SKIP_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct AdaptiveState {
     zero_streaks: HashMap<(u32, String), u32>,
-    skip_set: HashSet<(u32, String)>,
+    skip_until: HashMap<(u32, String), Instant>,
 }
 
-/// Thread-safe adaptive zero-UIA heuristic cache.
+/// Thread-safe adaptive zero-UIA heuristic cache with TTL expiration.
 pub struct AdaptiveUiaCache {
     inner: Mutex<AdaptiveState>,
+    ttl: Duration,
 }
 
 impl Default for AdaptiveUiaCache {
@@ -26,22 +32,34 @@ impl Default for AdaptiveUiaCache {
 
 impl AdaptiveUiaCache {
     pub fn new() -> Self {
+        Self::with_ttl(DEFAULT_SKIP_TTL)
+    }
+
+    pub fn with_ttl(ttl: Duration) -> Self {
         Self {
             inner: Mutex::new(AdaptiveState::default()),
+            ttl,
         }
     }
 
     pub fn clear(&self) {
         let mut st = self.inner.lock();
         st.zero_streaks.clear();
-        st.skip_set.clear();
+        st.skip_until.clear();
     }
 
     pub fn should_skip(&self, pid: u32, class_name: &str) -> bool {
-        self.inner
-            .lock()
-            .skip_set
-            .contains(&(pid, class_name.to_string()))
+        let key = (pid, class_name.to_string());
+        let mut st = self.inner.lock();
+        if let Some(&deadline) = st.skip_until.get(&key) {
+            if Instant::now() < deadline {
+                return true;
+            }
+            // TTL expired: evict so Chromium/Electron lazy-loaded UIA trees can be re-probed.
+            st.skip_until.remove(&key);
+            st.zero_streaks.remove(&key);
+        }
+        false
     }
 
     pub fn record_probe(
@@ -62,12 +80,12 @@ impl AdaptiveUiaCache {
         let mut st = self.inner.lock();
         if element_count > 0 {
             st.zero_streaks.remove(&key);
-            st.skip_set.remove(&key);
+            st.skip_until.remove(&key);
         } else {
             let streak = st.zero_streaks.entry(key.clone()).or_insert(0);
             *streak += 1;
             if *streak >= 2 {
-                st.skip_set.insert(key);
+                st.skip_until.insert(key, Instant::now() + self.ttl);
             }
         }
     }
@@ -117,5 +135,19 @@ mod tests {
         // Finding elements resets the skip flag
         cache.record_probe(1234, "UnrealWindow", false, 0, 5);
         assert!(!cache.should_skip(1234, "UnrealWindow"));
+    }
+
+    #[test]
+    fn adaptive_skip_expires_after_ttl() {
+        let cache = AdaptiveUiaCache::with_ttl(Duration::from_millis(25));
+        cache.record_probe(42, "Chrome_WidgetWin_1", false, 0, 0);
+        cache.record_probe(42, "Chrome_WidgetWin_1", false, 0, 0);
+        assert!(cache.should_skip(42, "Chrome_WidgetWin_1"));
+
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(
+            !cache.should_skip(42, "Chrome_WidgetWin_1"),
+            "TTL expiration must allow re-probing lazy Chromium/Electron UIA trees"
+        );
     }
 }

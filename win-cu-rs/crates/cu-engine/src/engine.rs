@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder};
 use parking_lot::Mutex;
+use serde_json::json;
 
 use cu_core::capture::{CaptureChain, RawFrame};
 use cu_core::dpi::primary_monitor_rect;
@@ -24,7 +25,9 @@ use cu_perception::vision::{
     wait_region_settle, PixelDiffReport,
 };
 
-use cu_sandbox::api::{CuaApi, Observation, PixelDiffSummary, WindowSummary};
+use cu_sandbox::api::{
+    ActionOptions, ActionReport, CuaApi, Observation, PixelDiffSummary, WindowSummary,
+};
 use cu_sandbox::error::{SandboxError, SandboxResult};
 
 fn map_err(e: impl std::fmt::Display) -> SandboxError {
@@ -199,6 +202,72 @@ fn finalize_pixel_diff_report(
     })
 }
 
+const VERIFY_MAD_THRESHOLD: f32 = 0.002;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct VerifyOutcome {
+    verified: bool,
+    mad_diff: f32,
+    attempts: u32,
+    diagnostic: &'static str,
+}
+
+/// Execute an action, measure its visual effect, and retry while the effect is absent.
+///
+/// `max_retries` counts additional attempts after the initial action. The measurement
+/// closure owns the before/after comparison, which keeps this state machine unit-testable
+/// without sending real OS input.
+fn act_and_verify<A, M>(
+    mut act: A,
+    mut measure: M,
+    max_retries: u32,
+    settle: Duration,
+) -> SandboxResult<VerifyOutcome>
+where
+    A: FnMut() -> SandboxResult<()>,
+    M: FnMut() -> SandboxResult<f32>,
+{
+    let max_attempts = max_retries.saturating_add(1).max(1);
+    let mut attempts = 0u32;
+
+    loop {
+        attempts = attempts.saturating_add(1);
+        act()?;
+        if !settle.is_zero() {
+            std::thread::sleep(settle);
+        }
+        let mad_diff = measure()?;
+        if mad_diff >= VERIFY_MAD_THRESHOLD || attempts >= max_attempts {
+            let verified = mad_diff >= VERIFY_MAD_THRESHOLD;
+            return Ok(VerifyOutcome {
+                verified,
+                mad_diff,
+                attempts,
+                diagnostic: if verified {
+                    "visual_change_detected"
+                } else {
+                    "no_visual_change_detected"
+                },
+            });
+        }
+    }
+}
+
+/// Build a `width` x `height` ROI centered on `center`, shifted/clamped inside `bounds`.
+fn roi_around_point(center: Point, width: i32, height: i32, bounds: Rect) -> Rect {
+    let width = width.max(1).min(bounds.width().max(1));
+    let height = height.max(1).min(bounds.height().max(1));
+    let max_left = (bounds.right - width).max(bounds.left);
+    let max_top = (bounds.bottom - height).max(bounds.top);
+    let left = (center.x - width / 2).clamp(bounds.left, max_left);
+    let top = (center.y - height / 2).clamp(bounds.top, max_top);
+    Rect::new(left, top, left + width, top + height)
+}
+
+fn rect_array(rect: Rect) -> [i32; 4] {
+    [rect.left, rect.top, rect.right, rect.bottom]
+}
+
 fn decode_png_file_as_bgra(path: &str) -> SandboxResult<(Vec<u8>, u32, u32, Vec<u8>)> {
     if path.trim().is_empty() {
         return Err(SandboxError::Api(
@@ -271,6 +340,63 @@ impl DesktopEngine {
             last_frame: Mutex::new(None),
             last_uia_elements: Mutex::new(Vec::new()),
         })
+    }
+
+    fn resolve_click_target(
+        &self,
+        x: i32,
+        y: i32,
+        space: Space,
+        element_id: Option<u32>,
+    ) -> SandboxResult<Point> {
+        if let Some(id) = element_id {
+            let elements = self.last_uia_elements.lock();
+            elements
+                .iter()
+                .find(|e| e.element_id == id)
+                .map(|e| e.rect.center())
+                .ok_or_else(|| {
+                    SandboxError::Api(format!(
+                        "element_id {id} not found in latest desktop_observe UIA cache"
+                    ))
+                })
+        } else {
+            self.coord
+                .lock()
+                .resolve(space, Point::new(x, y))
+                .map_err(map_err)
+        }
+    }
+
+    fn execute_click_at(&self, px: Point, button: &str, clicks: u32) -> SandboxResult<()> {
+        self.guard
+            .run_guarded(|g| mouse::click(px, parse_button(button), clicks, &[], 0, g))
+            .map_err(map_err)
+    }
+
+    fn execute_type_text(
+        &self,
+        text: &str,
+        clear_first: bool,
+        press_enter: bool,
+    ) -> SandboxResult<()> {
+        self.guard
+            .run_guarded(|g| {
+                if clear_first {
+                    keyboard::hotkey(&[keyboard::vk::CTRL, keyboard::vk::KEY_A], g)?;
+                    keyboard::hotkey(&[keyboard::vk::BACKSPACE], g)?;
+                }
+                if text.len() > 40 || text.contains('\n') {
+                    clipboard::type_via_clipboard(text, g)?;
+                } else {
+                    keyboard::type_unicode(text, g)?;
+                }
+                if press_enter {
+                    keyboard::hotkey(&[keyboard::vk::ENTER], g)?;
+                }
+                Ok(())
+            })
+            .map_err(map_err)
     }
 
     fn active_capture_rect(&self, region: Option<Rect>) -> Rect {
@@ -490,38 +616,71 @@ impl CuaApi for DesktopEngine {
         button: &str,
         clicks: u32,
         element_id: Option<u32>,
-    ) -> SandboxResult<String> {
-        let px = if let Some(id) = element_id {
-            let elements = self.last_uia_elements.lock();
-            elements
-                .iter()
-                .find(|e| e.element_id == id)
-                .map(|e| e.rect.center())
-                .ok_or_else(|| {
-                    SandboxError::Api(format!(
-                        "element_id {id} not found in latest desktop_observe UIA cache"
-                    ))
-                })?
-        } else {
-            self.coord
-                .lock()
-                .resolve(space, Point::new(x, y))
-                .map_err(map_err)?
-        };
-        self.guard
-            .run_guarded(|g| mouse::click(px, parse_button(button), clicks, &[], 0, g))
-            .map_err(map_err)?;
-        if let Some(id) = element_id {
-            Ok(format!(
+        options: ActionOptions,
+    ) -> SandboxResult<ActionReport> {
+        let px = self.resolve_click_target(x, y, space, element_id)?;
+        let summary = if let Some(id) = element_id {
+            format!(
                 "Clicked element [{id}] {button} x{clicks} at px=({},{})",
                 px.x, px.y
-            ))
+            )
         } else {
-            Ok(format!(
-                "Clicked {button} x{clicks} at px=({},{})",
-                px.x, px.y
-            ))
+            format!("Clicked {button} x{clicks} at px=({},{})", px.x, px.y)
+        };
+        let verify_roi = roi_around_point(px, 120, 80, primary_monitor_rect());
+
+        if options.dry_run {
+            return Ok(ActionReport::dry_run(
+                format!("DRY_RUN preview: {summary}"),
+                json!({
+                    "action": "desktop_click",
+                    "target": { "x": px.x, "y": px.y },
+                    "input": { "x": x, "y": y, "space": format!("{space:?}").to_lowercase() },
+                    "element_id": element_id,
+                    "button": button,
+                    "clicks": clicks,
+                    "verify_roi": rect_array(verify_roi),
+                    "win32_input_sent": false
+                }),
+            ));
         }
+
+        let act = || self.execute_click_at(px, button, clicks);
+        if !options.verify {
+            act()?;
+            return Ok(ActionReport::executed(summary));
+        }
+
+        let before = self.capture.lock().capture(verify_roi).map_err(map_err)?;
+        let measure = || {
+            let after = self.capture.lock().capture(verify_roi).map_err(map_err)?;
+            Ok(compute_frame_mad(&before, &after, 120))
+        };
+        let outcome = act_and_verify(
+            act,
+            measure,
+            options.max_retries,
+            Duration::from_millis(120),
+        )?;
+        if !outcome.verified {
+            if let Some(target) = *self.target_hwnd.lock() {
+                if let Ok(Some(modal_hwnd)) = self.window_mgr.detect_modal(target) {
+                    return Ok(ActionReport::unexpected_modal(
+                        summary,
+                        modal_hwnd,
+                        outcome.mad_diff,
+                        outcome.attempts,
+                    ));
+                }
+            }
+        }
+        Ok(ActionReport::verification(
+            summary,
+            outcome.verified,
+            outcome.mad_diff,
+            outcome.attempts,
+            outcome.diagnostic,
+        ))
     }
 
     fn click_text(&self, query: &str, region: Option<Rect>, fuzzy: bool) -> SandboxResult<String> {
@@ -539,33 +698,85 @@ impl CuaApi for DesktopEngine {
         ))
     }
 
-    fn type_text(&self, text: &str, clear_first: bool, press_enter: bool) -> SandboxResult<String> {
-        self.guard
-            .run_guarded(|g| {
-                if clear_first {
-                    keyboard::hotkey(&[keyboard::vk::CTRL, keyboard::vk::KEY_A], g)?;
-                    keyboard::hotkey(&[keyboard::vk::BACKSPACE], g)?;
+    fn type_text(
+        &self,
+        text: &str,
+        clear_first: bool,
+        press_enter: bool,
+        options: ActionOptions,
+    ) -> SandboxResult<ActionReport> {
+        let char_count = text.chars().count();
+        let summary = format!("Typed {char_count} chars");
+        let verify_roi = self.active_capture_rect(None);
+
+        if options.dry_run {
+            return Ok(ActionReport::dry_run(
+                format!("DRY_RUN preview: {summary}"),
+                json!({
+                    "action": "desktop_type",
+                    "text": text,
+                    "text_chars": char_count,
+                    "clear_first": clear_first,
+                    "press_enter": press_enter,
+                    "target_rect": rect_array(verify_roi),
+                    "win32_input_sent": false
+                }),
+            ));
+        }
+
+        let act = || self.execute_type_text(text, clear_first, press_enter);
+        if !options.verify {
+            act()?;
+            return Ok(ActionReport::executed(summary));
+        }
+
+        let before = self.capture.lock().capture(verify_roi).map_err(map_err)?;
+        let measure = || {
+            let after = self.capture.lock().capture(verify_roi).map_err(map_err)?;
+            Ok(compute_frame_mad(&before, &after, 120))
+        };
+        // Non-idempotent guard: never auto-retry typing to prevent duplicated text entry.
+        let outcome = act_and_verify(act, measure, 0, Duration::from_millis(120))?;
+        if !outcome.verified {
+            if let Some(target) = *self.target_hwnd.lock() {
+                if let Ok(Some(modal_hwnd)) = self.window_mgr.detect_modal(target) {
+                    return Ok(ActionReport::unexpected_modal(
+                        summary,
+                        modal_hwnd,
+                        outcome.mad_diff,
+                        outcome.attempts,
+                    ));
                 }
-                if text.len() > 40 || text.contains('\n') {
-                    clipboard::type_via_clipboard(text, g)?;
-                } else {
-                    keyboard::type_unicode(text, g)?;
-                }
-                if press_enter {
-                    keyboard::hotkey(&[keyboard::vk::ENTER], g)?;
-                }
-                Ok(())
-            })
-            .map_err(map_err)?;
-        Ok(format!("Typed {} chars", text.chars().count()))
+            }
+        }
+        Ok(ActionReport::verification(
+            summary,
+            outcome.verified,
+            outcome.mad_diff,
+            outcome.attempts,
+            outcome.diagnostic,
+        ))
     }
 
-    fn hotkey(&self, keys: &str) -> SandboxResult<String> {
+    fn hotkey(&self, keys: &str, options: ActionOptions) -> SandboxResult<ActionReport> {
         let vks = parse_hotkey(keys)?;
+        let summary = format!("Hotkey sent: {keys}");
+        if options.dry_run {
+            return Ok(ActionReport::dry_run(
+                format!("DRY_RUN preview: {summary}"),
+                json!({
+                    "action": "desktop_hotkey",
+                    "keys": keys,
+                    "vk_codes": vks.iter().map(|vk| format!("0x{vk:02X}")).collect::<Vec<_>>(),
+                    "win32_input_sent": false
+                }),
+            ));
+        }
+
         self.guard
             .run_guarded(|g| keyboard::hotkey(&vks, g))
             .map_err(map_err)?;
-        Ok(format!("Hotkey sent: {keys}"))
+        Ok(ActionReport::executed(summary))
     }
 
     fn drag(
@@ -576,7 +787,8 @@ impl CuaApi for DesktopEngine {
         button: &str,
         modifiers: &[String],
         duration_ms: u64,
-    ) -> SandboxResult<String> {
+        options: ActionOptions,
+    ) -> SandboxResult<ActionReport> {
         let (p_from, p_to) = {
             let ctx = self.coord.lock();
             (
@@ -590,15 +802,39 @@ impl CuaApi for DesktopEngine {
                 mod_vks.push(vk);
             }
         }
+        let summary = format!(
+            "Dragged ({},{}) -> ({},{})",
+            p_from.x, p_from.y, p_to.x, p_to.y
+        );
+        if options.dry_run {
+            return Ok(ActionReport::dry_run(
+                format!("DRY_RUN preview: {summary}"),
+                json!({
+                    "action": "desktop_drag",
+                    "from": { "x": p_from.x, "y": p_from.y },
+                    "to": { "x": p_to.x, "y": p_to.y },
+                    "input": {
+                        "from_x": from.x,
+                        "from_y": from.y,
+                        "to_x": to.x,
+                        "to_y": to.y,
+                        "space": format!("{space:?}").to_lowercase()
+                    },
+                    "button": button,
+                    "modifiers": modifiers,
+                    "modifier_vk_codes": mod_vks.iter().map(|vk| format!("0x{vk:02X}")).collect::<Vec<_>>(),
+                    "duration_ms": duration_ms,
+                    "win32_input_sent": false
+                }),
+            ));
+        }
+
         self.guard
             .run_guarded(|g| {
                 mouse::drag(p_from, p_to, parse_button(button), &mod_vks, duration_ms, g)
             })
             .map_err(map_err)?;
-        Ok(format!(
-            "Dragged ({},{}) -> ({},{})",
-            p_from.x, p_from.y, p_to.x, p_to.y
-        ))
+        Ok(ActionReport::executed(summary))
     }
 
     fn scroll(&self, delta_y: i32, delta_x: i32) -> SandboxResult<String> {
@@ -899,5 +1135,101 @@ mod tests {
             err.contains("parent directory does not exist"),
             "unexpected error: {err}"
         );
+    }
+    #[test]
+    fn act_and_verify_detects_visual_change_on_first_attempt() {
+        let mut actions = 0u32;
+        let outcome = act_and_verify(
+            || {
+                actions += 1;
+                Ok(())
+            },
+            || Ok(0.01),
+            1,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(actions, 1);
+        assert_eq!(outcome.attempts, 1);
+        assert!(outcome.verified);
+        assert_eq!(outcome.mad_diff, 0.01);
+        assert_eq!(outcome.diagnostic, "visual_change_detected");
+    }
+
+    #[test]
+    fn act_and_verify_retries_until_retry_budget_is_exhausted() {
+        let mut actions = 0u32;
+        let outcome = act_and_verify(
+            || {
+                actions += 1;
+                Ok(())
+            },
+            || Ok(0.0),
+            2,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(actions, 3);
+        assert_eq!(outcome.attempts, 3);
+        assert!(!outcome.verified);
+        assert_eq!(outcome.diagnostic, "no_visual_change_detected");
+    }
+
+    #[test]
+    fn click_verify_roi_is_centered_and_clamped_to_screen_bounds() {
+        let bounds = Rect::new(0, 0, 1920, 1080);
+        assert_eq!(
+            roi_around_point(Point::new(100, 100), 120, 80, bounds),
+            Rect::new(40, 60, 160, 140)
+        );
+        assert_eq!(
+            roi_around_point(Point::new(0, 0), 120, 80, bounds),
+            Rect::new(0, 0, 120, 80)
+        );
+        assert_eq!(
+            roi_around_point(Point::new(1919, 1079), 120, 80, bounds),
+            Rect::new(1800, 1000, 1920, 1080)
+        );
+    }
+
+    #[test]
+    fn high_risk_dry_run_actions_return_previews_without_input() {
+        let engine = DesktopEngine::new().unwrap();
+        let dry = ActionOptions {
+            dry_run: true,
+            ..ActionOptions::default()
+        };
+
+        let click = engine
+            .click(10, 10, Space::Px, "left", 1, None, dry)
+            .unwrap();
+        assert!(click.dry_run);
+        assert_eq!(click.attempts, 0);
+        assert_eq!(click.preview.as_ref().unwrap()["win32_input_sent"], false);
+
+        let typed = engine.type_text("hello", false, false, dry).unwrap();
+        assert!(typed.dry_run);
+        assert_eq!(typed.attempts, 0);
+        assert_eq!(typed.preview.as_ref().unwrap()["win32_input_sent"], false);
+
+        let hotkey = engine.hotkey("ctrl+shift+p", dry).unwrap();
+        assert!(hotkey.dry_run);
+        assert_eq!(hotkey.attempts, 0);
+        assert_eq!(hotkey.preview.as_ref().unwrap()["win32_input_sent"], false);
+
+        let drag = engine
+            .drag(
+                Point::new(10, 10),
+                Point::new(20, 20),
+                Space::Px,
+                "left",
+                &[],
+                100,
+                dry,
+            )
+            .unwrap();
+        assert!(drag.dry_run);
+        assert_eq!(drag.attempts, 0);
+        assert_eq!(drag.preview.as_ref().unwrap()["win32_input_sent"], false);
     }
 }

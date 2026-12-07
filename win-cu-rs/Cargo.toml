@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/cu-adapters",
     "crates/cu-core",
     "crates/cu-perception",
     "crates/cu-sandbox",
@@ -12,7 +13,7 @@ members = [
 edition = "2021"
 rust-version = "1.78"
 license = "MIT OR Apache-2.0"
-version = "0.1.0"
+version = "0.2.0"
 
 [workspace.dependencies]
 windows = "0.58"
@@ -35,3 +36,7 @@ strip = "symbols"
 # Keep panic = "unwind" so catch_unwind + InputGuard RAII Drop always release held keys
 panic = "unwind"
 opt-level = "z"
+
+[profile.release.package.cu-perception]
+# Hot-path vision loops (ZNCC template match, MAD diff, PNG) benefit from -O3
+opt-level = 3

@@ -1,9 +1,5 @@
 //! `win-cu-mcp.exe`: Single-binary native Rust MCP server for Windows Computer Use.
 
-mod protocol;
-mod server;
-mod tools;
-
 use std::io;
 use std::sync::Arc;
 
@@ -14,7 +10,7 @@ use cu_engine::DesktopEngine;
 use cu_sandbox::api::CuaApi;
 use cu_sandbox::{RhaiRuntime, ScriptRuntime};
 
-use crate::tools::ToolContext;
+use cu_mcp_server::{run_stdio, ToolContext};
 
 fn main() {
     // Log strictly to stderr so stdout remains clean JSON-RPC 2.0.
@@ -39,9 +35,9 @@ fn main() {
         runtime: Mutex::new(runtime),
     };
 
-    let stdin = io::stdin();
+    let stdin = io::BufReader::new(io::stdin());
     let stdout = io::stdout();
-    if let Err(err) = server::run_stdio(stdin.lock(), stdout.lock(), &ctx) {
+    if let Err(err) = run_stdio(stdin, stdout.lock(), &ctx) {
         tracing::error!(error = %err, "stdio loop terminated with error");
         std::process::exit(1);
     }

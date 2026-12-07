@@ -6,7 +6,7 @@ pub mod monty_rt;
 pub mod rhai_rt;
 pub mod runtime;
 
-pub use api::{CuaApi, Observation, PixelDiffSummary, WindowSummary};
+pub use api::{ActionOptions, ActionReport, CuaApi, Observation, PixelDiffSummary, WindowSummary};
 pub use error::{SandboxError, SandboxResult};
 pub use rhai_rt::RhaiRuntime;
 pub use runtime::{RunCodeResult, ScriptRuntime, API_REFERENCE_DOC};

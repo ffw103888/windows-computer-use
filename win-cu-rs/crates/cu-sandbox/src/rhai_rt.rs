@@ -9,7 +9,7 @@ use rhai::{Dynamic, Engine, EvalAltResult, Scope};
 
 use cu_core::geometry::{Point, Space};
 
-use crate::api::CuaApi;
+use crate::api::{ActionOptions, CuaApi};
 use crate::error::SandboxResult;
 use crate::runtime::{RunCodeResult, ScriptRuntime};
 
@@ -158,8 +158,10 @@ impl RhaiRuntime {
                         button,
                         clicks.max(1) as u32,
                         None,
+                        ActionOptions::default(),
                     )
                     .map_err(to_eval_err)
+                    .map(|report| report.summary)
                 },
             );
         }
@@ -168,8 +170,17 @@ impl RhaiRuntime {
             engine.register_fn(
                 "cua_click_px",
                 move |x: i64, y: i64| -> Result<String, Box<EvalAltResult>> {
-                    a.click(x as i32, y as i32, Space::Px, "left", 1, None)
-                        .map_err(to_eval_err)
+                    a.click(
+                        x as i32,
+                        y as i32,
+                        Space::Px,
+                        "left",
+                        1,
+                        None,
+                        ActionOptions::default(),
+                    )
+                    .map_err(to_eval_err)
+                    .map(|report| report.summary)
                 },
             );
         }
@@ -190,8 +201,9 @@ impl RhaiRuntime {
                       clear_first: bool,
                       press_enter: bool|
                       -> Result<String, Box<EvalAltResult>> {
-                    a.type_text(text, clear_first, press_enter)
+                    a.type_text(text, clear_first, press_enter, ActionOptions::default())
                         .map_err(to_eval_err)
+                        .map(|report| report.summary)
                 },
             );
         }
@@ -200,7 +212,9 @@ impl RhaiRuntime {
             engine.register_fn(
                 "cua_hotkey",
                 move |keys: &str| -> Result<String, Box<EvalAltResult>> {
-                    a.hotkey(keys).map_err(to_eval_err)
+                    a.hotkey(keys, ActionOptions::default())
+                        .map_err(to_eval_err)
+                        .map(|report| report.summary)
                 },
             );
         }
@@ -222,8 +236,10 @@ impl RhaiRuntime {
                         "left",
                         &[],
                         duration_ms.max(50) as u64,
+                        ActionOptions::default(),
                     )
                     .map_err(to_eval_err)
+                    .map(|report| report.summary)
                 },
             );
         }
@@ -455,17 +471,26 @@ mod tests {
             _b: &str,
             _c: u32,
             _e: Option<u32>,
-        ) -> SandboxResult<String> {
-            Ok(format!("clicked({x},{y})"))
+            _o: ActionOptions,
+        ) -> SandboxResult<crate::api::ActionReport> {
+            Ok(crate::api::ActionReport::executed(format!(
+                "clicked({x},{y})"
+            )))
         }
         fn click_text(&self, _q: &str, _r: Option<Rect>, _f: bool) -> SandboxResult<String> {
             Ok("ok".into())
         }
-        fn type_text(&self, _t: &str, _c: bool, _e: bool) -> SandboxResult<String> {
-            Ok("ok".into())
+        fn type_text(
+            &self,
+            _t: &str,
+            _c: bool,
+            _e: bool,
+            _o: ActionOptions,
+        ) -> SandboxResult<crate::api::ActionReport> {
+            Ok(crate::api::ActionReport::executed("ok".into()))
         }
-        fn hotkey(&self, _k: &str) -> SandboxResult<String> {
-            Ok("ok".into())
+        fn hotkey(&self, _k: &str, _o: ActionOptions) -> SandboxResult<crate::api::ActionReport> {
+            Ok(crate::api::ActionReport::executed("ok".into()))
         }
         fn drag(
             &self,
@@ -475,8 +500,9 @@ mod tests {
             _b: &str,
             _m: &[String],
             _d: u64,
-        ) -> SandboxResult<String> {
-            Ok("ok".into())
+            _o: ActionOptions,
+        ) -> SandboxResult<crate::api::ActionReport> {
+            Ok(crate::api::ActionReport::executed("ok".into()))
         }
         fn scroll(&self, _dy: i32, _dx: i32) -> SandboxResult<String> {
             Ok("ok".into())

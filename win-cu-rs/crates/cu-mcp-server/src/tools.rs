@@ -1,12 +1,13 @@
-//! Registry and dispatch for all 17 `win-cu-rs` MCP tools (15 core + 2 designer QA tools).
+//! Registry and dispatch for all 18 `win-cu-rs` MCP tools (15 core + 2 designer QA tools + 1 app adapter).
 
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 
+use cu_adapters::{AppAdapter, PhotoshopComAdapter};
 use cu_core::geometry::{Point, Rect, Space};
-use cu_sandbox::api::CuaApi;
+use cu_sandbox::api::{ActionOptions, CuaApi};
 use cu_sandbox::runtime::{ScriptRuntime, API_REFERENCE_DOC};
 
 use crate::protocol::Content;
@@ -40,6 +41,25 @@ fn parse_rect(v: Option<&Value>) -> Option<Rect> {
     let r = arr[2].as_f64()?.round() as i32;
     let b = arr[3].as_f64()?.round() as i32;
     Some(Rect::new(l, t, r, b))
+}
+
+fn bool_arg(args: &Value, key: &str, default: bool) -> bool {
+    args.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
+}
+
+fn u32_arg(args: &Value, key: &str, default: u32) -> u32 {
+    args.get(key)
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(default)
+}
+
+fn action_options(args: &Value) -> ActionOptions {
+    ActionOptions {
+        verify: bool_arg(args, "verify", false),
+        max_retries: u32_arg(args, "max_retries", 1),
+        dry_run: bool_arg(args, "dry_run", false),
+    }
 }
 
 /// Resolve an explicit `hwnd`, or find the first visible window matching the optional filters.
@@ -86,7 +106,7 @@ fn tool_def(name: &str, description: &str, properties: Value, required: &[&str])
     })
 }
 
-/// Return MCP `tools/list` schema definitions for all 17 tools.
+/// Return MCP `tools/list` schema definitions for all 18 tools.
 pub fn list_tools() -> Vec<Value> {
     vec![
         tool_def(
@@ -155,7 +175,10 @@ pub fn list_tools() -> Vec<Value> {
                 "element_id": { "type": "integer" },
                 "space": { "type": "string", "enum": ["last", "window", "desktop", "px"], "default": "last" },
                 "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
-                "clicks": { "type": "integer", "default": 1 }
+                "clicks": { "type": "integer", "default": 1 },
+                "verify": { "type": "boolean", "default": false },
+                "max_retries": { "type": "integer", "default": 1 },
+                "dry_run": { "type": "boolean", "default": false }
             }),
             &[],
         ),
@@ -165,7 +188,10 @@ pub fn list_tools() -> Vec<Value> {
             json!({
                 "text": { "type": "string" },
                 "clear_first": { "type": "boolean", "default": false },
-                "press_enter": { "type": "boolean", "default": false }
+                "press_enter": { "type": "boolean", "default": false },
+                "verify": { "type": "boolean", "default": false },
+                "max_retries": { "type": "integer", "default": 1 },
+                "dry_run": { "type": "boolean", "default": false }
             }),
             &["text"],
         ),
@@ -173,7 +199,8 @@ pub fn list_tools() -> Vec<Value> {
             "desktop_hotkey",
             "Send keyboard shortcut chord (e.g. 'ctrl+s', 'ctrl+shift+p') with automatic IME off and RAII LIFO release.",
             json!({
-                "keys": { "type": "string" }
+                "keys": { "type": "string" },
+                "dry_run": { "type": "boolean", "default": false }
             }),
             &["keys"],
         ),
@@ -188,7 +215,8 @@ pub fn list_tools() -> Vec<Value> {
                 "space": { "type": "string", "enum": ["last", "window", "desktop", "px"], "default": "last" },
                 "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
                 "modifiers": { "type": "array", "items": { "type": "string" } },
-                "duration_ms": { "type": "integer", "default": 350 }
+                "duration_ms": { "type": "integer", "default": 350 },
+                "dry_run": { "type": "boolean", "default": false }
             }),
             &["from_x", "from_y", "to_x", "to_y"],
         ),
@@ -245,6 +273,16 @@ pub fn list_tools() -> Vec<Value> {
             "Reset persistent Rhai scope, release all held keys/mouse buttons in LIFO order, and clear adaptive UIA cache.",
             json!({}),
             &[],
+        ),
+        tool_def(
+            "desktop_app_script",
+            "Run an application-native semantic script through a registered app adapter. v0.2 PoC: Photoshop COM DoJavaScript JSX. Use dry_run=true to preview without invoking COM.",
+            json!({
+                "app": { "type": "string", "enum": ["photoshop"] },
+                "script": { "type": "string" },
+                "dry_run": { "type": "boolean", "default": false }
+            }),
+            &["app", "script"],
         ),
         tool_def(
             "desktop_pick_color",
@@ -473,10 +511,19 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 .and_then(|v| v.as_str())
                 .unwrap_or("left");
             let clicks = args.get("clicks").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let res = api
-                .click(x, y, space, button, clicks, element_id)
+            let report = api
+                .click(
+                    x,
+                    y,
+                    space,
+                    button,
+                    clicks,
+                    element_id,
+                    action_options(args),
+                )
                 .map_err(|e| e.to_string())?;
-            Ok(vec![Content::text(res)])
+            let body = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(body)])
         }
         "desktop_type" => {
             let text = args
@@ -491,18 +538,22 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 .get("press_enter")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let res = api
-                .type_text(text, clear, enter)
+            let report = api
+                .type_text(text, clear, enter, action_options(args))
                 .map_err(|e| e.to_string())?;
-            Ok(vec![Content::text(res)])
+            let body = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(body)])
         }
         "desktop_hotkey" => {
             let keys = args
                 .get("keys")
                 .and_then(|v| v.as_str())
                 .ok_or("missing keys")?;
-            let res = api.hotkey(keys).map_err(|e| e.to_string())?;
-            Ok(vec![Content::text(res)])
+            let report = api
+                .hotkey(keys, action_options(args))
+                .map_err(|e| e.to_string())?;
+            let body = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(body)])
         }
         "desktop_drag" => {
             let fx = args
@@ -539,7 +590,7 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 .get("duration_ms")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(350);
-            let res = api
+            let report = api
                 .drag(
                     Point::new(fx, fy),
                     Point::new(tx, ty),
@@ -547,9 +598,11 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                     button,
                     &mods,
                     dur,
+                    action_options(args),
                 )
                 .map_err(|e| e.to_string())?;
-            Ok(vec![Content::text(res)])
+            let body = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(body)])
         }
         "desktop_scroll" => {
             let dy = args.get("delta_y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -700,6 +753,52 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
             }
             Ok(vec![Content::text(out)])
         }
+        "desktop_app_script" => {
+            let app = args
+                .get("app")
+                .and_then(|v| v.as_str())
+                .ok_or("missing app")?
+                .to_lowercase();
+            let script = args
+                .get("script")
+                .and_then(|v| v.as_str())
+                .ok_or("missing script")?;
+            if script.trim().is_empty() {
+                return Err("script must not be empty or whitespace".into());
+            }
+            if app != "photoshop" {
+                return Err(format!(
+                    "unsupported app {app:?}; currently supported: \"photoshop\""
+                ));
+            }
+            let adapter = PhotoshopComAdapter::new();
+            let script_chars = script.chars().count();
+            if bool_arg(args, "dry_run", false) {
+                let preview = json!({
+                    "ok": true,
+                    "dry_run": true,
+                    "app": app,
+                    "adapter": adapter.name(),
+                    "script": script,
+                    "script_chars": script_chars,
+                    "com_invoked": false,
+                    "diagnostic": "dry_run_preview_no_com_invoked"
+                });
+                let body = serde_json::to_string_pretty(&preview).map_err(|e| e.to_string())?;
+                return Ok(vec![Content::text(body)]);
+            }
+            let result = adapter.run_script(script).map_err(|e| e.to_string())?;
+            let body = serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "dry_run": false,
+                "app": app,
+                "adapter": adapter.name(),
+                "script_chars": script_chars,
+                "result": result
+            }))
+            .map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(body)])
+        }
         "desktop_reset" => {
             let msg = ctx.runtime.lock().reset();
             Ok(vec![Content::text(msg)])
@@ -745,7 +844,7 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
 mod tests {
     use super::*;
     use cu_perception::types::{IconMatch, TextMatch};
-    use cu_sandbox::api::{Observation, PixelDiffSummary, WindowSummary};
+    use cu_sandbox::api::{ActionReport, Observation, PixelDiffSummary, WindowSummary};
     use cu_sandbox::error::SandboxResult;
     use cu_sandbox::RhaiRuntime;
 
@@ -872,8 +971,9 @@ mod tests {
             _button: &str,
             _clicks: u32,
             _element_id: Option<u32>,
-        ) -> SandboxResult<String> {
-            Ok("ok".into())
+            _options: ActionOptions,
+        ) -> SandboxResult<ActionReport> {
+            Ok(ActionReport::executed("ok".into()))
         }
 
         fn click_text(
@@ -890,12 +990,13 @@ mod tests {
             _text: &str,
             _clear_first: bool,
             _press_enter: bool,
-        ) -> SandboxResult<String> {
-            Ok("ok".into())
+            _options: ActionOptions,
+        ) -> SandboxResult<ActionReport> {
+            Ok(ActionReport::executed("ok".into()))
         }
 
-        fn hotkey(&self, _keys: &str) -> SandboxResult<String> {
-            Ok("ok".into())
+        fn hotkey(&self, _keys: &str, _options: ActionOptions) -> SandboxResult<ActionReport> {
+            Ok(ActionReport::executed("ok".into()))
         }
 
         fn drag(
@@ -906,8 +1007,9 @@ mod tests {
             _button: &str,
             _modifiers: &[String],
             _duration_ms: u64,
-        ) -> SandboxResult<String> {
-            Ok("ok".into())
+            _options: ActionOptions,
+        ) -> SandboxResult<ActionReport> {
+            Ok(ActionReport::executed("ok".into()))
         }
 
         fn scroll(&self, _delta_y: i32, _delta_x: i32) -> SandboxResult<String> {

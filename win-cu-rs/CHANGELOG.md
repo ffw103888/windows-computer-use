@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.2.0] - 2026-12-20
+
+Application semantic adapters, perceptual action verification, dry-run previews, and Windows integration CI.
+
+### Added
+
+- **Application semantic adapter layer**: new workspace crate `crates/cu-adapters` with a thread-safe `AppAdapter` abstraction and graceful `AdapterError` taxonomy for application-native scripting interfaces.
+- **Photoshop COM proof of concept**: `PhotoshopComAdapter` resolves `Photoshop.Application`, prefers an already-running ROT instance via `GetActiveObject`, falls back to `CoCreateInstance`, invokes `DoJavaScript` through late-bound `IDispatch`, validates empty/oversized JSX before COM, and cleanly reports `Unavailable` on machines without Photoshop. `probe_photoshop_com()` exposes registration/ROT diagnostics.
+- **`desktop_app_script` MCP tool** (18 tools total): `app="photoshop"`, `script`, and `dry_run`. Dry-run returns a structured preview with `com_invoked=false` and never touches COM; unsupported apps and blank scripts fail explicitly.
+- **High-risk input dry-runs**: `desktop_click`, `desktop_type`, `desktop_hotkey`, and `desktop_drag` now accept `dry_run` and return structured `ActionReport` JSON containing resolved physical coordinates/target rectangles, key/modifier VK codes, `attempts=0`, and `win32_input_sent=false` without sending OS input.
+- **Perceive-act-verify loop**: `desktop_click` and `desktop_type` now accept `verify` and `max_retries`. Verification captures a local ROI before acting (`120x80` around click targets, clamped to the primary monitor; active/target window rect for typing), executes, settles for 120ms, captures the same ROI, compares frames using normalized grayscale MAD, retries only while no visual change is detected, and returns `{ ok, verified, mad_diff, attempts, diagnostic }`.
+- **Windows integration suite**: `crates/cu-mcp-server/tests/integration_windows.rs` exercises MCP initialize/tools-list, window resolution errors, dry-run previews, 50-round Rhai stability, operations-cap and wall-clock watchdog interception, held-input release state, and dual-format clipboard round-trip/restore.
+- **Windows CI**: `.github/workflows/ci-win-cu-rs.yml` runs `cargo fmt --all -- --check`, `cargo test --workspace`, and `cargo build --release --bin win-cu-mcp` on `windows-latest`.
+
+### Changed
+
+- Workspace version is now `0.2.0`; `cu-mcp-server` exposes a reusable library surface for integration tests while keeping the same single-file `win-cu-mcp.exe` binary.
+- Input action MCP responses are now structured `ActionReport` JSON instead of plain summary strings. `ok` and `summary` remain stable; verification and dry-run fields are additive.
+
+### Packaging notes
+
+- No tokio, Python, or new heavy runtime dependencies were added. `cu-adapters` uses only the existing `windows`/`thiserror` workspace dependency stack.
+- Compiler warning budget remains zero.
+
 ## [0.1.0] - 2026-12-07
 
 Initial release-ready native Rust Windows Computer Use MCP engine.

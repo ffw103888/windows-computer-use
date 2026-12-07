@@ -49,6 +49,144 @@ pub struct PixelDiffSummary {
     pub heatmap_png: Option<Vec<u8>>,
 }
 
+/// Optional safety controls shared by high-risk desktop input actions.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ActionOptions {
+    /// Capture a local before/after ROI and retry when no visual change is detected.
+    #[serde(default)]
+    pub verify: bool,
+    /// Number of additional retries after the first action attempt (default: 1).
+    #[serde(default = "default_max_retries")]
+    pub max_retries: u32,
+    /// Resolve and validate the action but send zero Win32 input.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+const fn default_max_retries() -> u32 {
+    1
+}
+
+impl Default for ActionOptions {
+    fn default() -> Self {
+        Self {
+            verify: false,
+            max_retries: default_max_retries(),
+            dry_run: false,
+        }
+    }
+}
+
+/// Four-state transactional verdict for verified desktop actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionVerdict {
+    Confirmed,
+    NoEffect,
+    Unexpected,
+    #[default]
+    Unknown,
+}
+
+/// Structured result returned by high-risk input actions.
+///
+/// The JSON shape intentionally keeps `ok`, `verified`, `verdict`, `mad_diff`, `attempts`, and
+/// `diagnostic` as stable top-level fields so MCP clients can consume verification
+/// results without scraping human-readable text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionReport {
+    pub ok: bool,
+    pub summary: String,
+    pub verified: bool,
+    #[serde(default)]
+    pub verdict: ActionVerdict,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub modal_detected: Option<isize>,
+    pub mad_diff: f32,
+    pub attempts: u32,
+    pub diagnostic: String,
+    pub dry_run: bool,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub preview: Option<serde_json::Value>,
+}
+
+impl ActionReport {
+    pub fn executed(summary: String) -> Self {
+        Self {
+            ok: true,
+            summary,
+            verified: false,
+            verdict: ActionVerdict::Unknown,
+            modal_detected: None,
+            mad_diff: 0.0,
+            attempts: 1,
+            diagnostic: "verification_disabled".into(),
+            dry_run: false,
+            preview: None,
+        }
+    }
+
+    pub fn verification(
+        summary: String,
+        verified: bool,
+        mad_diff: f32,
+        attempts: u32,
+        diagnostic: impl Into<String>,
+    ) -> Self {
+        Self {
+            ok: true,
+            summary,
+            verified,
+            verdict: if verified {
+                ActionVerdict::Confirmed
+            } else {
+                ActionVerdict::NoEffect
+            },
+            modal_detected: None,
+            mad_diff,
+            attempts,
+            diagnostic: diagnostic.into(),
+            dry_run: false,
+            preview: None,
+        }
+    }
+
+    pub fn unexpected_modal(
+        summary: String,
+        modal_hwnd: isize,
+        mad_diff: f32,
+        attempts: u32,
+    ) -> Self {
+        Self {
+            ok: true,
+            summary,
+            verified: false,
+            verdict: ActionVerdict::Unexpected,
+            modal_detected: Some(modal_hwnd),
+            mad_diff,
+            attempts,
+            diagnostic: format!("unexpected_modal_detected(hwnd={modal_hwnd})"),
+            dry_run: false,
+            preview: None,
+        }
+    }
+
+    pub fn dry_run(summary: String, preview: serde_json::Value) -> Self {
+        Self {
+            ok: true,
+            summary,
+            verified: false,
+            verdict: ActionVerdict::Unknown,
+            modal_detected: None,
+            mad_diff: 0.0,
+            attempts: 0,
+            diagnostic: "dry_run_preview_no_input_sent".into(),
+            dry_run: true,
+            preview: Some(preview),
+        }
+    }
+}
+
 /// Core automation facade exposed to both `cu-sandbox` scripts and `cu-mcp-server` tools.
 pub trait CuaApi: Send + Sync {
     // Window governance
@@ -93,10 +231,17 @@ pub trait CuaApi: Send + Sync {
         button: &str,
         clicks: u32,
         element_id: Option<u32>,
-    ) -> SandboxResult<String>;
+        options: ActionOptions,
+    ) -> SandboxResult<ActionReport>;
     fn click_text(&self, query: &str, region: Option<Rect>, fuzzy: bool) -> SandboxResult<String>;
-    fn type_text(&self, text: &str, clear_first: bool, press_enter: bool) -> SandboxResult<String>;
-    fn hotkey(&self, keys: &str) -> SandboxResult<String>;
+    fn type_text(
+        &self,
+        text: &str,
+        clear_first: bool,
+        press_enter: bool,
+        options: ActionOptions,
+    ) -> SandboxResult<ActionReport>;
+    fn hotkey(&self, keys: &str, options: ActionOptions) -> SandboxResult<ActionReport>;
     fn drag(
         &self,
         from: Point,
@@ -105,7 +250,8 @@ pub trait CuaApi: Send + Sync {
         button: &str,
         modifiers: &[String],
         duration_ms: u64,
-    ) -> SandboxResult<String>;
+        options: ActionOptions,
+    ) -> SandboxResult<ActionReport>;
     fn scroll(&self, delta_y: i32, delta_x: i32) -> SandboxResult<String>;
     fn mouse_move_rel(&self, dx: i32, dy: i32, steps: u32, duration_ms: u64) -> SandboxResult<()>;
 

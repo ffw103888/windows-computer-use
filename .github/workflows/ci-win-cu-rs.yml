@@ -1,0 +1,43 @@
+name: ci-win-cu-rs
+
+on:
+  push:
+    paths:
+      - 'win-cu-rs/**'
+      - '.github/workflows/ci-win-cu-rs.yml'
+  pull_request:
+    paths:
+      - 'win-cu-rs/**'
+      - '.github/workflows/ci-win-cu-rs.yml'
+  workflow_dispatch:
+
+jobs:
+  test-windows:
+    name: Windows fmt, test, release build
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: win-cu-rs
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Cargo fmt check
+        run: cargo fmt --all -- --check
+
+      - name: Cargo test workspace
+        run: cargo test --workspace
+
+      - name: Cargo release build
+        run: cargo build --release --bin win-cu-mcp
+
+      - name: Report release binary size
+        shell: pwsh
+        run: |
+          $bytes = (Get-Item target\release\win-cu-mcp.exe).Length
+          "{0:N2} MB ({1} bytes)" -f ($bytes / 1MB), $bytes

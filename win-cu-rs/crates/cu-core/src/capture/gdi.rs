@@ -4,11 +4,15 @@
 
 use std::ffi::c_void;
 
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+use windows::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, IsWindow};
+
+const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
 
 use crate::dpi::init_dpi_awareness;
 use crate::error::{win32_err, CuError, CuResult};
@@ -120,5 +124,96 @@ impl CaptureBackend for GdiBackend {
             ReleaseDC(desktop_hwnd, screen_dc);
             frame_res
         }
+    }
+}
+
+/// Capture an individual window (including GPU-composited / occluded windows) via
+/// `PrintWindow(PW_RENDERFULLCONTENT)` as a higher-fidelity fallback over raw `BitBlt`.
+pub fn capture_window_print(hwnd: isize, region: Rect) -> CuResult<RawFrame> {
+    init_dpi_awareness()?;
+    let h = HWND(hwnd as *mut c_void);
+    if hwnd == 0 || !unsafe { IsWindow(h).as_bool() } {
+        return Err(CuError::WindowNotFound(format!("invalid hwnd {hwnd}")));
+    }
+    let w = region.width();
+    let h_px = region.height();
+    if w <= 0 || h_px <= 0 {
+        return Err(CuError::Capture(format!(
+            "invalid PrintWindow region: {region:?}"
+        )));
+    }
+    unsafe {
+        let win_dc = GetDC(h);
+        if win_dc.is_invalid() {
+            return Err(win32_err("GetDC(hwnd)"));
+        }
+        let mem_dc = CreateCompatibleDC(win_dc);
+        if mem_dc.is_invalid() {
+            ReleaseDC(h, win_dc);
+            return Err(win32_err("CreateCompatibleDC"));
+        }
+        let hbmp = CreateCompatibleBitmap(win_dc, w, h_px);
+        if hbmp.is_invalid() {
+            let _ = DeleteDC(mem_dc);
+            ReleaseDC(h, win_dc);
+            return Err(win32_err("CreateCompatibleBitmap"));
+        }
+        let old_obj = SelectObject(mem_dc, hbmp);
+        let printed = PrintWindow(h, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
+        let frame_res = if printed {
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h_px,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let stride = (w as u32) * 4;
+            let mut data = vec![0u8; (stride * (h_px as u32)) as usize];
+            let lines = GetDIBits(
+                mem_dc,
+                hbmp,
+                0,
+                h_px as u32,
+                Some(data.as_mut_ptr() as *mut c_void),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            if lines == 0 {
+                Err(win32_err("GetDIBits(PrintWindow)"))
+            } else {
+                Ok(RawFrame {
+                    width: w as u32,
+                    height: h_px as u32,
+                    stride,
+                    data,
+                    region,
+                })
+            }
+        } else {
+            Err(win32_err("PrintWindow(PW_RENDERFULLCONTENT)"))
+        };
+
+        SelectObject(mem_dc, old_obj);
+        let _ = DeleteObject(hbmp);
+        let _ = DeleteDC(mem_dc);
+        ReleaseDC(h, win_dc);
+        frame_res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn print_window_rejects_invalid_hwnd() {
+        let err = capture_window_print(0, Rect::new(0, 0, 64, 64)).unwrap_err();
+        assert!(matches!(err, CuError::WindowNotFound(_)));
     }
 }

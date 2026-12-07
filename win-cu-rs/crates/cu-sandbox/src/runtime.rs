@@ -19,7 +19,7 @@ pub trait ScriptRuntime: Send {
     fn name(&self) -> &'static str;
 }
 
-pub const API_REFERENCE_DOC: &str = r##"# win-cu-rs `desktop_run_code` Rhai API Reference (v0.1)
+pub const API_REFERENCE_DOC: &str = r##"# win-cu-rs `desktop_run_code` Rhai API Reference (v0.2)
 
 Persistent Rhai session: top-level `let` variables survive across calls!
 Call `inspect(val)` to project ONLY selected results back into LLM context.

@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -312,6 +313,7 @@ pub struct DesktopEngine {
     coord: Mutex<CoordContext>,
     target_hwnd: Mutex<Option<isize>>,
     last_frame: Mutex<Option<RawFrame>>,
+    frame_seq: AtomicU64,
     last_uia_elements: Mutex<Vec<UIElement>>,
 }
 
@@ -357,6 +359,7 @@ impl DesktopEngine {
             coord: Mutex::new(CoordContext::new(desktop_rect)),
             target_hwnd: Mutex::new(None),
             last_frame: Mutex::new(None),
+            frame_seq: AtomicU64::new(0),
             last_uia_elements: Mutex::new(Vec::new()),
         })
     }
@@ -517,21 +520,38 @@ impl CuaApi for DesktopEngine {
         let frame = self.capture.lock().capture(cap_rect).map_err(map_err)?;
         self.coord.lock().last_rect = Some(cap_rect);
 
+        let is_black_frame = frame
+            .data
+            .chunks_exact(4)
+            .step_by(17)
+            .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0);
+        let frame_id = self.frame_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let (diff_pct, unchanged, tile_note) = {
             let mut prev = self.last_frame.lock();
-            let res = if let Some(p) = prev.as_ref() {
-                let tiled = compute_tiled_diff(p, &frame, 32, 0.04);
-                let unchanged = tiled.dirty_tiles == 0 && tiled.global_mad <= 0.0025;
-                let note = format!(
-                    "tiled_diff(max_tile={:.3},dirty_tiles={}/{})",
-                    tiled.max_tile_mad, tiled.dirty_tiles, tiled.total_tiles
-                );
-                (Some(tiled.global_mad * 100.0), unchanged, note)
+            if is_black_frame {
+                (
+                    None,
+                    false,
+                    format!("frame_id={frame_id} warning=black_or_secure_frame"),
+                )
             } else {
-                (None, false, String::new())
-            };
-            *prev = Some(frame.clone());
-            res
+                let res = if let Some(p) = prev.as_ref() {
+                    let tiled = compute_tiled_diff(p, &frame, 32, 0.04);
+                    let unchanged = tiled.dirty_tiles == 0 && tiled.global_mad <= 0.0025;
+                    let note = format!(
+                        "frame_id={frame_id} base_frame_id={} tiled_diff(max_tile={:.3},dirty_tiles={}/{})",
+                        frame_id.saturating_sub(1),
+                        tiled.max_tile_mad,
+                        tiled.dirty_tiles,
+                        tiled.total_tiles
+                    );
+                    (Some(tiled.global_mad * 100.0), unchanged, note)
+                } else {
+                    (None, false, format!("frame_id={frame_id} keyframe=true"))
+                };
+                *prev = Some(frame.clone());
+                res
+            }
         };
 
         let mut uia_elements: Vec<UIElement> = Vec::new();
@@ -852,8 +872,15 @@ impl CuaApi for DesktopEngine {
                 .check_type_text(text, fg_hwnd, &fg_proc, options.approval_token.as_deref())
         {
             return Err(SandboxError::Api(format!(
-                "POLICY_BLOCKED: {} (hwnd={}, action_hash={}, pending_token={})",
-                block.reason, block.target_hwnd, block.action_hash, block.pending_token
+                "POLICY_BLOCKED [{:?}]: {} (hwnd={}, action_hash={}, pending_token={})",
+                block.risk,
+                block.reason,
+                block.target_hwnd,
+                block.action_hash,
+                block
+                    .pending_token
+                    .as_deref()
+                    .unwrap_or("NONE_ALWAYS_BLOCK")
             )));
         }
 
@@ -912,8 +939,15 @@ impl CuaApi for DesktopEngine {
                 .check_hotkey(keys, fg_hwnd, &fg_proc, options.approval_token.as_deref())
         {
             return Err(SandboxError::Api(format!(
-                "POLICY_BLOCKED: {} (hwnd={}, action_hash={}, pending_token={})",
-                block.reason, block.target_hwnd, block.action_hash, block.pending_token
+                "POLICY_BLOCKED [{:?}]: {} (hwnd={}, action_hash={}, pending_token={})",
+                block.risk,
+                block.reason,
+                block.target_hwnd,
+                block.action_hash,
+                block
+                    .pending_token
+                    .as_deref()
+                    .unwrap_or("NONE_ALWAYS_BLOCK")
             )));
         }
 
@@ -1070,6 +1104,23 @@ impl CuaApi for DesktopEngine {
     }
 
     fn clipboard_set(&self, text: &str) -> SandboxResult<()> {
+        let (fg_hwnd, fg_proc) = self.foreground_policy_context();
+        if let Err(block) = self
+            .policy
+            .check_clipboard_text(text, fg_hwnd, &fg_proc, None)
+        {
+            return Err(SandboxError::Api(format!(
+                "POLICY_BLOCKED [{:?}]: {} (hwnd={}, action_hash={}, pending_token={})",
+                block.risk,
+                block.reason,
+                block.target_hwnd,
+                block.action_hash,
+                block
+                    .pending_token
+                    .as_deref()
+                    .unwrap_or("NONE_ALWAYS_BLOCK")
+            )));
+        }
         clipboard::set_text(text).map_err(map_err)
     }
 

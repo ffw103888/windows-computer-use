@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.1] - 2026-12-07
+
+PolicyGuard clipboard-paste & UAC Critical AlwaysBlock hardening, plus black-frame cache guard and `frame_id`/`base_frame_id` tracking.
+
+### Fixed
+
+- **Clipboard paste bypass & UAC `RiskLevel::Critical` AlwaysBlock (`cu-core/src/safety.rs`, `cu-engine`)**: `DesktopEngine::clipboard_set` now enforces `PolicyGuard::check_clipboard_text` (blocking obfuscated `powershell -enc` / `rm -rf` / `format` clipboard writes), and UAC/secure-desktop processes (`consent.exe`, `credentialuibroker.exe`) plus disk/boot destruction commands are `RiskLevel::Critical` (`pending_token = NONE_ALWAYS_BLOCK`, never overridable).
+- **Black-frame cache guard & `frame_id` protocol (`cu-engine`)**: `DesktopEngine::observe` never overwrites `last_frame` with an all-black/secure-desktop frame, never marks black frames `unchanged`, and emits `frame_id` / `base_frame_id` in observation metadata.
+
 ## [0.5.0] - 2026-12-07
 
 Server-side high-risk policy guardrail with one-time approval tokens, 32x32 block-tiled frame diff, and atomic anchor-based cross-session layout memory.

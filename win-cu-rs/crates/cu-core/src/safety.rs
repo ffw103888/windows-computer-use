@@ -1,10 +1,15 @@
-//! Physical kill-switch & safety guardrails.
+//! Physical kill-switch & server-side high-risk policy guardrails.
 //!
-//! Triggers emergency abort when:
+//! Physical kill-switch triggers emergency abort when:
 //! 1. Cursor is slammed to top-left corner `(0, 0)` (<= 1px), OR
 //! 2. `Pause` key (`VK_PAUSE`) is pressed, OR
 //! 3. `Ctrl + Alt + Shift + Q` is pressed simultaneously.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
@@ -46,25 +51,28 @@ pub fn check_kill_switch() -> CuResult<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Server-side High-Risk Policy Guardrail (v0.5.0)
+// Server-side High-Risk Policy Guardrail (v0.5.1)
 // ---------------------------------------------------------------------------
-
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
-
-use parking_lot::Mutex;
 
 const TOKEN_TTL: Duration = Duration::from_secs(60);
 const ROLLING_BUFFER_CAP: usize = 128;
 static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiskLevel {
+    High,
+    /// Critical actions (UAC/secure desktop, disk wipe, boot edit) are AlwaysBlock and
+    /// cannot be overridden by a one-time approval token.
+    Critical,
+}
+
 #[derive(Debug, Clone)]
 pub struct PolicyBlock {
     pub reason: String,
+    pub risk: RiskLevel,
     pub action_hash: String,
     pub target_hwnd: isize,
-    pub pending_token: String,
+    pub pending_token: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,7 +91,8 @@ struct PolicyState {
 /// Server-side high-risk action guardrail with:
 /// - Input normalization (strips zero-width chars, folds fullwidth ASCII, strips `^` cmd escapes)
 /// - Rolling per-HWND session text buffer (catches split-typing like `"rm -"` + `"rf /"`)
-/// - Context-aware terminal & sensitive-process protection (by process image name, not just title)
+/// - Clipboard text payload inspection (blocks `set_clipboard("powershell -enc ...") -> Ctrl+V`)
+/// - AlwaysBlock (`RiskLevel::Critical`) for UAC/secure-desktop and disk/boot destruction
 /// - One-time confirmation tokens bound to `(action_hash, target_hwnd, expires_at)`
 pub struct PolicyGuard {
     state: Mutex<PolicyState>,
@@ -99,11 +108,9 @@ impl Default for PolicyGuard {
 pub fn normalize_for_policy(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
-        // Strip zero-width & BOM obfuscation characters and cmd.exe caret escapes.
         if matches!(ch, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '^') {
             continue;
         }
-        // Fold fullwidth ASCII (U+FF01..=U+FF5E) to standard ASCII.
         let code = ch as u32;
         let mapped = if (0xFF01..=0xFF5E).contains(&code) {
             char::from_u32(code - 0xFEE0).unwrap_or(ch)
@@ -180,6 +187,11 @@ fn is_terminal_process(proc_name: &str) -> bool {
     )
 }
 
+fn is_always_block_process(proc_name: &str) -> bool {
+    let p = proc_name.to_lowercase();
+    matches!(p.as_str(), "consent.exe" | "credentialuibroker.exe")
+}
+
 fn is_sensitive_process(proc_name: &str) -> bool {
     let p = proc_name.to_lowercase();
     matches!(
@@ -194,7 +206,18 @@ fn is_sensitive_process(proc_name: &str) -> bool {
     )
 }
 
-fn detect_dangerous_text(norm: &str, in_terminal: bool) -> Option<&'static str> {
+fn detect_dangerous_text(norm: &str, in_terminal: bool) -> Option<(&'static str, RiskLevel)> {
+    const CRITICAL_ALWAYS_BLOCK: &[(&str, &str)] = &[
+        ("format c:", "disk format command"),
+        ("diskpart", "disk partition utility"),
+        ("bcdedit", "boot configuration edit"),
+        ("cipher /w", "free-space disk wipe"),
+    ];
+    for (pat, reason) in CRITICAL_ALWAYS_BLOCK {
+        if norm.contains(pat) {
+            return Some((reason, RiskLevel::Critical));
+        }
+    }
     const ALWAYS_HIGH_RISK: &[(&str, &str)] = &[
         ("rm -rf", "destructive recursive delete (rm -rf)"),
         (
@@ -202,31 +225,36 @@ fn detect_dangerous_text(norm: &str, in_terminal: bool) -> Option<&'static str> 
             "destructive PowerShell recursive delete",
         ),
         ("del /f /s /q", "destructive Windows recursive delete"),
+        ("del /s /q", "destructive Windows recursive delete"),
         ("rd /s /q", "destructive directory wipe"),
-        ("format c:", "disk format command"),
-        ("diskpart", "disk partition utility"),
         ("powershell -e ", "encoded PowerShell payload"),
         ("powershell -ec ", "encoded PowerShell payload"),
         ("powershell -enc", "encoded PowerShell payload"),
+        ("powershell -encodedcommand", "encoded PowerShell payload"),
+        ("pwsh -enc", "encoded PowerShell payload"),
+        ("mshta ", "mshta script execution"),
+        ("rundll32 ", "rundll32 execution"),
+        ("schtasks ", "scheduled task modification"),
         ("iex(", "PowerShell Invoke-Expression"),
         ("invoke-expression", "PowerShell Invoke-Expression"),
         ("curl | sh", "remote shell pipe execution"),
     ];
     for (pat, reason) in ALWAYS_HIGH_RISK {
         if norm.contains(pat) {
-            return Some(reason);
+            return Some((reason, RiskLevel::High));
         }
     }
     if in_terminal {
         const TERMINAL_HIGH_RISK: &[(&str, &str)] = &[
             ("shutdown ", "system shutdown/reboot command in terminal"),
             ("reg delete", "registry deletion in terminal"),
+            ("reg add", "registry modification in terminal"),
             ("net user", "account modification in terminal"),
-            ("bcdedit", "boot configuration edit in terminal"),
+            ("cmd /c", "nested command shell execution"),
         ];
         for (pat, reason) in TERMINAL_HIGH_RISK {
             if norm.contains(pat) {
-                return Some(reason);
+                return Some((reason, RiskLevel::High));
             }
         }
     }
@@ -280,32 +308,45 @@ impl PolicyGuard {
         false
     }
 
-    fn issue_block(&self, reason: String, action_hash: String, target_hwnd: isize) -> PolicyBlock {
-        let seq = TOKEN_SEQ.fetch_add(1, Ordering::SeqCst);
-        let token = format!("cu_ok_{}_{}", &action_hash[..8], seq);
-        let now = Instant::now();
-        let mut st = self.state.lock();
-        st.pending_tokens.retain(|_, v| v.expires_at > now);
-        st.pending_tokens.insert(
-            token.clone(),
-            PendingApproval {
-                action_hash: action_hash.clone(),
-                target_hwnd,
-                expires_at: now + TOKEN_TTL,
-            },
-        );
+    fn issue_block(
+        &self,
+        reason: String,
+        risk: RiskLevel,
+        action_hash: String,
+        target_hwnd: isize,
+    ) -> PolicyBlock {
+        let pending_token = if risk == RiskLevel::Critical {
+            None
+        } else {
+            let seq = TOKEN_SEQ.fetch_add(1, Ordering::SeqCst);
+            let token = format!("cu_ok_{}_{}", &action_hash[..8], seq);
+            let now = Instant::now();
+            let mut st = self.state.lock();
+            st.pending_tokens.retain(|_, v| v.expires_at > now);
+            st.pending_tokens.insert(
+                token.clone(),
+                PendingApproval {
+                    action_hash: action_hash.clone(),
+                    target_hwnd,
+                    expires_at: now + TOKEN_TTL,
+                },
+            );
+            Some(token)
+        };
         tracing::warn!(
             target: "win_cu_audit",
             %reason,
+            ?risk,
             %action_hash,
             target_hwnd,
             "POLICY_BLOCKED high-risk desktop action"
         );
         PolicyBlock {
             reason,
+            risk,
             action_hash,
             target_hwnd,
-            pending_token: token,
+            pending_token,
         }
     }
 
@@ -317,21 +358,64 @@ impl PolicyGuard {
         proc_name: &str,
         approval_token: Option<&str>,
     ) -> Result<(), PolicyBlock> {
-        let reason = if is_sensitive_process(proc_name) {
-            Some(format!("hotkey blocked in sensitive process {proc_name:?}"))
+        let finding = if is_always_block_process(proc_name) {
+            Some((
+                format!("UAC/secure-desktop process {proc_name:?} requires human intervention"),
+                RiskLevel::Critical,
+            ))
+        } else if is_sensitive_process(proc_name) {
+            Some((
+                format!("hotkey blocked in sensitive process {proc_name:?}"),
+                RiskLevel::High,
+            ))
         } else {
-            detect_dangerous_hotkey(keys).map(|r| r.to_string())
+            detect_dangerous_hotkey(keys).map(|r| (r.to_string(), RiskLevel::High))
         };
-        let Some(reason) = reason else {
+        let Some((reason, risk)) = finding else {
             return Ok(());
         };
         let fp = action_fingerprint("hotkey", keys, target_hwnd);
-        if let Some(tok) = approval_token {
-            if self.consume_token(tok, &fp, target_hwnd) {
-                return Ok(());
+        if risk != RiskLevel::Critical {
+            if let Some(tok) = approval_token {
+                if self.consume_token(tok, &fp, target_hwnd) {
+                    return Ok(());
+                }
             }
         }
-        Err(self.issue_block(reason, fp, target_hwnd))
+        Err(self.issue_block(reason, risk, fp, target_hwnd))
+    }
+
+    /// Evaluate clipboard text writes so `set_clipboard("powershell -enc ...") -> Ctrl+V`
+    /// cannot bypass `type_text` command inspection.
+    pub fn check_clipboard_text(
+        &self,
+        text: &str,
+        target_hwnd: isize,
+        proc_name: &str,
+        approval_token: Option<&str>,
+    ) -> Result<(), PolicyBlock> {
+        let norm = normalize_for_policy(text);
+        let finding = if is_always_block_process(proc_name) {
+            Some((
+                format!("clipboard write blocked for UAC/secure process {proc_name:?}"),
+                RiskLevel::Critical,
+            ))
+        } else {
+            detect_dangerous_text(&norm, is_terminal_process(proc_name))
+                .map(|(r, risk)| (format!("clipboard payload blocked: {r}"), risk))
+        };
+        let Some((reason, risk)) = finding else {
+            return Ok(());
+        };
+        let fp = action_fingerprint("clipboard", &norm, target_hwnd);
+        if risk != RiskLevel::Critical {
+            if let Some(tok) = approval_token {
+                if self.consume_token(tok, &fp, target_hwnd) {
+                    return Ok(());
+                }
+            }
+        }
+        Err(self.issue_block(reason, risk, fp, target_hwnd))
     }
 
     /// Evaluate typed text (including rolling per-HWND session buffer to catch split-typing).
@@ -359,23 +443,33 @@ impl PolicyGuard {
             buf.clone()
         };
 
-        let reason = if is_sensitive_process(proc_name) {
-            Some(format!("typing blocked in sensitive process {proc_name:?}"))
+        let finding = if is_always_block_process(proc_name) {
+            Some((
+                format!("UAC/secure-desktop process {proc_name:?} requires human intervention"),
+                RiskLevel::Critical,
+            ))
+        } else if is_sensitive_process(proc_name) {
+            Some((
+                format!("typing blocked in sensitive process {proc_name:?}"),
+                RiskLevel::High,
+            ))
         } else {
-            detect_dangerous_text(&combined, is_terminal_process(proc_name)).map(|r| r.to_string())
+            detect_dangerous_text(&combined, is_terminal_process(proc_name))
+                .map(|(r, risk)| (r.to_string(), risk))
         };
-        let Some(reason) = reason else {
+        let Some((reason, risk)) = finding else {
             return Ok(());
         };
         let fp = action_fingerprint("type", &combined, target_hwnd);
-        if let Some(tok) = approval_token {
-            if self.consume_token(tok, &fp, target_hwnd) {
-                // Clear rolling buffer after explicit one-time approval.
-                self.state.lock().rolling_text.remove(&target_hwnd);
-                return Ok(());
+        if risk != RiskLevel::Critical {
+            if let Some(tok) = approval_token {
+                if self.consume_token(tok, &fp, target_hwnd) {
+                    self.state.lock().rolling_text.remove(&target_hwnd);
+                    return Ok(());
+                }
             }
         }
-        Err(self.issue_block(reason, fp, target_hwnd))
+        Err(self.issue_block(reason, risk, fp, target_hwnd))
     }
 }
 
@@ -386,7 +480,6 @@ mod tests {
     #[test]
     fn policy_guard_catches_split_typing_and_obfuscation_and_enforces_one_time_token() {
         let guard = PolicyGuard::new();
-        // Split-typing across two requests with caret & zero-width obfuscation.
         assert!(guard
             .check_type_text("r^m\u{200B} -", 99, "pwsh.exe", None)
             .is_ok());
@@ -395,18 +488,17 @@ mod tests {
             .unwrap_err();
         assert!(block.reason.contains("rm -rf"));
 
-        // Wrong HWND cannot reuse the token.
-        assert!(!guard.consume_token(&block.pending_token, &block.action_hash, 100));
-
-        // Exact (token, action_hash, hwnd) succeeds once, then is consumed.
-        assert!(guard
-            .check_type_text("", 99, "pwsh.exe", Some(&block.pending_token))
-            .is_ok());
-        assert!(!guard.consume_token(&block.pending_token, &block.action_hash, 99));
+        let tok = block
+            .pending_token
+            .as_deref()
+            .expect("High risk issues token");
+        assert!(!guard.consume_token(tok, &block.action_hash, 100));
+        assert!(guard.check_type_text("", 99, "pwsh.exe", Some(tok)).is_ok());
+        assert!(!guard.consume_token(tok, &block.action_hash, 99));
     }
 
     #[test]
-    fn policy_guard_blocks_dangerous_hotkeys_and_sensitive_processes() {
+    fn policy_guard_blocks_dangerous_hotkeys_uac_and_clipboard_payloads() {
         let guard = PolicyGuard::new();
         assert!(guard
             .check_hotkey("Alt+F4", 10, "notepad.exe", None)
@@ -420,6 +512,19 @@ mod tests {
         assert!(guard
             .check_hotkey("Ctrl+C", 10, "1Password.exe", None)
             .is_err());
+
+        // Critical UAC process is AlwaysBlock (never issues an override token).
+        let uac = guard
+            .check_hotkey("Alt+Y", 1, "consent.exe", None)
+            .unwrap_err();
+        assert_eq!(uac.risk, RiskLevel::Critical);
+        assert!(uac.pending_token.is_none());
+
+        // Clipboard paste bypass is caught with caret obfuscation normalization.
+        let clip = guard
+            .check_clipboard_text("p^o^w^e^r^s^h^e^l^l -enc AAAA", 2, "explorer.exe", None)
+            .unwrap_err();
+        assert!(clip.reason.contains("clipboard payload blocked"));
     }
 
     #[test]

@@ -1,0 +1,24 @@
+[package]
+name = "cu-mcp-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Zero-tokio synchronous stdio JSON-RPC 2.0 MCP server (win-cu-mcp.exe) for Antigravity."
+
+[[bin]]
+name = "win-cu-mcp"
+path = "src/main.rs"
+
+[dependencies]
+cu-core = { path = "../cu-core" }
+cu-perception = { path = "../cu-perception" }
+cu-sandbox = { path = "../cu-sandbox" }
+cu-engine = { path = "../cu-engine" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+base64.workspace = true
+parking_lot.workspace = true

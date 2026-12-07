@@ -1,0 +1,34 @@
+[package]
+name = "cu-perception"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "P1 perception layer for win-cu-rs: cached UIA scanner + adaptive zero-UIA learning, native WinRT OCR, frame-diff waits, rayon ZNCC icon matching, and design-to-web pixel diff."
+
+[dependencies]
+cu-core = { path = "../cu-core" }
+thiserror.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+once_cell.workspace = true
+windows-core.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+rayon = "1.10"
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_UI_Accessibility",
+    "Win32_System_Com",
+    "Win32_System_Variant",
+    "Win32_System_Ole",
+    "Win32_System_WinRT",
+    "Media_Ocr",
+    "Graphics_Imaging",
+    "Foundation",
+    "Foundation_Collections",
+    "Storage_Streams",
+    "Globalization",
+]

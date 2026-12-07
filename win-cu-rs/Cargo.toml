@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cu-core",
+    "crates/cu-perception",
+    "crates/cu-sandbox",
+    "crates/cu-engine",
+    "crates/cu-mcp-server",
+]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.78"
+license = "MIT OR Apache-2.0"
+version = "0.1.0"
+
+[workspace.dependencies]
+windows = "0.58"
+windows-core = "0.58"
+thiserror = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+parking_lot = "0.12"
+once_cell = "1.19"
+crossbeam-channel = "0.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+base64 = "0.22"
+rhai = { version = "1.19", features = ["sync", "serde"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+# Keep panic = "unwind" so catch_unwind + InputGuard RAII Drop always release held keys
+panic = "unwind"
+opt-level = "z"

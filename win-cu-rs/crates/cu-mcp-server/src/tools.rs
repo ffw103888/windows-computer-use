@@ -1,0 +1,1147 @@
+//! Registry and dispatch for all 17 `win-cu-rs` MCP tools (15 core + 2 designer QA tools).
+
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+
+use cu_core::geometry::{Point, Rect, Space};
+use cu_sandbox::api::CuaApi;
+use cu_sandbox::runtime::{ScriptRuntime, API_REFERENCE_DOC};
+
+use crate::protocol::Content;
+
+pub struct ToolContext {
+    pub api: Arc<dyn CuaApi>,
+    pub runtime: Mutex<Box<dyn ScriptRuntime>>,
+}
+
+fn parse_space(v: Option<&Value>, default: Space) -> Space {
+    match v
+        .and_then(|s| s.as_str())
+        .map(|s| s.to_lowercase())
+        .as_deref()
+    {
+        Some("last") => Space::Last,
+        Some("window") => Space::Window,
+        Some("desktop") => Space::Desktop,
+        Some("px") => Space::Px,
+        _ => default,
+    }
+}
+
+fn parse_rect(v: Option<&Value>) -> Option<Rect> {
+    let arr = v?.as_array()?;
+    if arr.len() != 4 {
+        return None;
+    }
+    let l = arr[0].as_f64()?.round() as i32;
+    let t = arr[1].as_f64()?.round() as i32;
+    let r = arr[2].as_f64()?.round() as i32;
+    let b = arr[3].as_f64()?.round() as i32;
+    Some(Rect::new(l, t, r, b))
+}
+
+/// Resolve an explicit `hwnd`, or find the first visible window matching the optional filters.
+fn resolve_window_hwnd(
+    args: &Value,
+    api: &Arc<dyn CuaApi>,
+    action: &str,
+) -> Result<(isize, Option<String>), String> {
+    if let Some(raw) = args.get("hwnd") {
+        let hwnd = raw
+            .as_i64()
+            .ok_or_else(|| format!("{action}: hwnd must be an integer"))?;
+        return Ok((hwnd as isize, None));
+    }
+
+    let process_name = args.get("process_name").and_then(|v| v.as_str());
+    let title_contains = args.get("title_contains").and_then(|v| v.as_str());
+    let wins = api
+        .windows(process_name, title_contains)
+        .map_err(|e| e.to_string())?;
+    let first = wins.into_iter().next().ok_or_else(|| {
+        format!(
+            "WINDOW_NOT_FOUND: no visible window matches process_name={} title_contains={}",
+            process_name
+                .map(|s| format!("{s:?}"))
+                .unwrap_or_else(|| "<any>".into()),
+            title_contains
+                .map(|s| format!("{s:?}"))
+                .unwrap_or_else(|| "<any>".into())
+        )
+    })?;
+    Ok((first.hwnd, Some(first.title)))
+}
+
+fn tool_def(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+        }
+    })
+}
+
+/// Return MCP `tools/list` schema definitions for all 17 tools.
+pub fn list_tools() -> Vec<Value> {
+    vec![
+        tool_def(
+            "desktop_windows",
+            "List, focus, safely close (WM_CLOSE), or zero-OCR probe modals on Windows desktop windows.",
+            json!({
+                "action": { "type": "string", "enum": ["list", "focus", "close", "detect_modal"], "default": "list" },
+                "hwnd": { "type": "integer" },
+                "process_name": { "type": "string" },
+                "title_contains": { "type": "string" },
+                "strict": { "type": "boolean", "default": false },
+                "timeout_ms": { "type": "integer", "default": 3000 }
+            }),
+            &[],
+        ),
+        tool_def(
+            "desktop_observe",
+            "Capture target window/region with cached UIA controls, optional WinRT OCR, frame-diff dedup, and optional PNG screenshot.",
+            json!({
+                "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                "include_uia": { "type": "boolean", "default": true },
+                "include_ocr": { "type": "boolean", "default": false },
+                "include_image": { "type": "boolean", "default": true },
+                "draw_som": { "type": "boolean", "default": true },
+                "draw_grid": { "type": "boolean", "default": false }
+            }),
+            &[],
+        ),
+        tool_def(
+            "desktop_find_text",
+            "Zero-image hybrid UIA + WinRT OCR text search supporting '|' OR queries and fuzzy fallback.",
+            json!({
+                "query": { "type": "string" },
+                "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                "fuzzy": { "type": "boolean", "default": true }
+            }),
+            &["query"],
+        ),
+        tool_def(
+            "desktop_click_text",
+            "Find visible text via UIA + WinRT OCR and click it in 1 round-trip with zero screenshot tokens.",
+            json!({
+                "query": { "type": "string" },
+                "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                "fuzzy": { "type": "boolean", "default": true }
+            }),
+            &["query"],
+        ),
+        tool_def(
+            "desktop_wait_text",
+            "Poll hybrid UIA + WinRT OCR until text appears (supports '|' OR queries).",
+            json!({
+                "query": { "type": "string" },
+                "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                "timeout_ms": { "type": "integer", "default": 15000 },
+                "fuzzy": { "type": "boolean", "default": false }
+            }),
+            &["query"],
+        ),
+        tool_def(
+            "desktop_click",
+            "Click coordinates in explicit space ('last' | 'window' | 'desktop' | 'px'), or click a numbered SoM UIA element by element_id from the latest desktop_observe.",
+            json!({
+                "x": { "type": "integer" },
+                "y": { "type": "integer" },
+                "element_id": { "type": "integer" },
+                "space": { "type": "string", "enum": ["last", "window", "desktop", "px"], "default": "last" },
+                "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
+                "clicks": { "type": "integer", "default": 1 }
+            }),
+            &[],
+        ),
+        tool_def(
+            "desktop_type",
+            "Type Unicode/Chinese/English text (auto SendInput Unicode or lossless clipboard snapshot paste).",
+            json!({
+                "text": { "type": "string" },
+                "clear_first": { "type": "boolean", "default": false },
+                "press_enter": { "type": "boolean", "default": false }
+            }),
+            &["text"],
+        ),
+        tool_def(
+            "desktop_hotkey",
+            "Send keyboard shortcut chord (e.g. 'ctrl+s', 'ctrl+shift+p') with automatic IME off and RAII LIFO release.",
+            json!({
+                "keys": { "type": "string" }
+            }),
+            &["keys"],
+        ),
+        tool_def(
+            "desktop_drag",
+            "Atomic RAII modifier-guarded mouse drag (safe for Space+Drag pan, Shift+Drag constrain, Bezier handles, WPF).",
+            json!({
+                "from_x": { "type": "integer" },
+                "from_y": { "type": "integer" },
+                "to_x": { "type": "integer" },
+                "to_y": { "type": "integer" },
+                "space": { "type": "string", "enum": ["last", "window", "desktop", "px"], "default": "last" },
+                "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
+                "modifiers": { "type": "array", "items": { "type": "string" } },
+                "duration_ms": { "type": "integer", "default": 350 }
+            }),
+            &["from_x", "from_y", "to_x", "to_y"],
+        ),
+        tool_def(
+            "desktop_scroll",
+            "Scroll mouse wheel vertically/horizontally (positive delta_y = UP / zoom IN).",
+            json!({
+                "delta_y": { "type": "integer", "default": 0 },
+                "delta_x": { "type": "integer", "default": 0 }
+            }),
+            &[],
+        ),
+        tool_def(
+            "desktop_batch",
+            "Execute a sequence of deterministic actions ('click', 'click_text', 'type', 'hotkey', 'scroll', 'wait') in 1 round-trip.",
+            json!({
+                "actions": { "type": "array", "items": { "type": "object" } }
+            }),
+            &["actions"],
+        ),
+        tool_def(
+            "desktop_wait",
+            "Wait for local region change/settle or fixed sleep.",
+            json!({
+                "mode": { "type": "string", "enum": ["change", "settle", "sleep"], "default": "settle" },
+                "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                "min_diff": { "type": "number", "default": 0.02 },
+                "stable_ms": { "type": "integer", "default": 350 },
+                "timeout_ms": { "type": "integer", "default": 5000 }
+            }),
+            &[],
+        ),
+        tool_def(
+            "desktop_clipboard",
+            "Read/write Unicode text, inspect clipboard formats, or write a PNG file as dual-format CF_DIB + PNG image data.",
+            json!({
+                "action": { "type": "string", "enum": ["get", "set", "formats", "set_image"], "default": "get" },
+                "text": { "type": "string" },
+                "path": { "type": "string" }
+            }),
+            &[],
+        ),
+        tool_def(
+            "desktop_run_code",
+            "Run persistent Rhai script with pre-loaded `cua_*` functions and `inspect()` selective projection (0 CPython dependency).",
+            json!({
+                "code": { "type": "string", "default": "" },
+                "get_api_reference": { "type": "boolean", "default": false }
+            }),
+            &[],
+        ),
+        tool_def(
+            "desktop_reset",
+            "Reset persistent Rhai scope, release all held keys/mouse buttons in LIFO order, and clear adaptive UIA cache.",
+            json!({}),
+            &[],
+        ),
+        tool_def(
+            "desktop_pick_color",
+            "Designer eyedropper: sample exact physical pixel RGB / #RRGGBB color on screen.",
+            json!({
+                "x": { "type": "integer" },
+                "y": { "type": "integer" },
+                "space": { "type": "string", "enum": ["last", "window", "desktop", "px"], "default": "px" }
+            }),
+            &["x", "y"],
+        ),
+        tool_def(
+            "desktop_pixel_diff",
+            "Designer UI QA: compare a design-mockup rect against a rendered-web rect and return diff ratio, MAE, diff bbox, and optional heatmap PNG export/attachment.",
+            json!({
+                "design_rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                "rendered_rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                "tolerance": { "type": "integer", "default": 8 },
+                "save_heatmap_to": { "type": "string" },
+                "return_heatmap": { "type": "boolean", "default": false }
+            }),
+            &["design_rect", "rendered_rect"],
+        ),
+    ]
+}
+
+/// Dispatch an MCP `tools/call` invocation and return `(content_blocks, is_error)`.
+pub fn call_tool(name: &str, args: &Value, ctx: &ToolContext) -> (Vec<Content>, bool) {
+    match dispatch(name, args, ctx) {
+        Ok(blocks) => (blocks, false),
+        Err(msg) => (vec![Content::text(format!("[ERROR] {msg}"))], true),
+    }
+}
+
+fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>, String> {
+    let api = &ctx.api;
+    match name {
+        "desktop_windows" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
+            match action {
+                "list" => {
+                    let proc_f = args.get("process_name").and_then(|v| v.as_str());
+                    let title_f = args.get("title_contains").and_then(|v| v.as_str());
+                    let wins = api.windows(proc_f, title_f).map_err(|e| e.to_string())?;
+                    let body = serde_json::to_string_pretty(&wins).map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "focus" => {
+                    let (hwnd, resolved_title) = resolve_window_hwnd(args, api, "focus")?;
+                    let strict = args
+                        .get("strict")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    api.focus(hwnd, strict).map_err(|e| e.to_string())?;
+                    let target = resolved_title
+                        .map(|title| format!("resolved hwnd={hwnd} title={title:?}"))
+                        .unwrap_or_else(|| format!("hwnd={hwnd}"));
+                    Ok(vec![Content::text(format!(
+                        "OK: focused {target} (strict={strict})"
+                    ))])
+                }
+                "close" => {
+                    let (hwnd, resolved_title) = resolve_window_hwnd(args, api, "close")?;
+                    let timeout = args
+                        .get("timeout_ms")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(3000);
+                    let closed = api.close_window(hwnd, timeout).map_err(|e| e.to_string())?;
+                    let target = resolved_title
+                        .map(|title| format!("resolved hwnd={hwnd} title={title:?}"))
+                        .unwrap_or_else(|| format!("hwnd={hwnd}"));
+                    Ok(vec![Content::text(format!("closed={closed} {target}"))])
+                }
+                "detect_modal" => {
+                    let (hwnd, resolved_title) = resolve_window_hwnd(args, api, "detect_modal")?;
+                    let modal = api.detect_modal(hwnd).map_err(|e| e.to_string())?;
+                    let target = resolved_title
+                        .map(|title| format!("resolved hwnd={hwnd} title={title:?}"))
+                        .unwrap_or_else(|| format!("hwnd={hwnd}"));
+                    Ok(vec![Content::text(format!(
+                        "modal_hwnd={modal:?} {target}"
+                    ))])
+                }
+                other => Err(format!("unknown action: {other}")),
+            }
+        }
+        "desktop_observe" => {
+            let region = parse_rect(args.get("region"));
+            let include_uia = args
+                .get("include_uia")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let include_ocr = args
+                .get("include_ocr")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let include_image = args
+                .get("include_image")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let draw_som = args
+                .get("draw_som")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let draw_grid = args
+                .get("draw_grid")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let obs = api
+                .observe(
+                    region,
+                    include_uia,
+                    include_ocr,
+                    include_image,
+                    draw_som,
+                    draw_grid,
+                )
+                .map_err(|e| e.to_string())?;
+            let mut summary = format!(
+                "Capture rect=({},{},{},{}) uia={} ocr={} unchanged={} diff={:?}",
+                obs.capture_rect.left,
+                obs.capture_rect.top,
+                obs.capture_rect.right,
+                obs.capture_rect.bottom,
+                obs.uia_elements.len(),
+                obs.text_matches.len(),
+                obs.unchanged,
+                obs.diff_percent
+            );
+            for e in obs.uia_elements.iter().take(60) {
+                summary.push_str(&format!(
+                    "\n[{}] {} \"{}\" px=({},{})",
+                    e.element_id,
+                    e.short_type,
+                    e.name,
+                    e.rect.center().x,
+                    e.rect.center().y
+                ));
+            }
+            let mut blocks = vec![Content::text(summary)];
+            if let Some(png) = obs.png_bytes {
+                blocks.push(Content::png(&png));
+            }
+            Ok(blocks)
+        }
+        "desktop_find_text" => {
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .ok_or("missing query")?;
+            let region = parse_rect(args.get("region"));
+            let fuzzy = args.get("fuzzy").and_then(|v| v.as_bool()).unwrap_or(true);
+            let hits = api
+                .find_text(query, region, fuzzy)
+                .map_err(|e| e.to_string())?;
+            if hits.is_empty() {
+                return Ok(vec![Content::text(format!("No matches for {query:?}"))]);
+            }
+            let lines: Vec<String> = hits
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    format!(
+                        "[{}] <{:?}> \"{}\" px=({},{}) conf={:.2}",
+                        i + 1,
+                        m.source,
+                        m.text,
+                        m.screen_center.x,
+                        m.screen_center.y,
+                        m.confidence
+                    )
+                })
+                .collect();
+            Ok(vec![Content::text(lines.join("\n"))])
+        }
+        "desktop_click_text" => {
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .ok_or("missing query")?;
+            let region = parse_rect(args.get("region"));
+            let fuzzy = args.get("fuzzy").and_then(|v| v.as_bool()).unwrap_or(true);
+            let res = api
+                .click_text(query, region, fuzzy)
+                .map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(res)])
+        }
+        "desktop_wait_text" => {
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .ok_or("missing query")?;
+            let region = parse_rect(args.get("region"));
+            let timeout = args
+                .get("timeout_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(15000);
+            let fuzzy = args.get("fuzzy").and_then(|v| v.as_bool()).unwrap_or(false);
+            let found = api
+                .wait_text(query, region, timeout, fuzzy)
+                .map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(format!("found={found}"))])
+        }
+        "desktop_click" => {
+            let element_id = match args.get("element_id") {
+                Some(v) => {
+                    let n = v.as_u64().ok_or("element_id must be an unsigned integer")?;
+                    Some(u32::try_from(n).map_err(|_| "element_id is out of range")?)
+                }
+                None => None,
+            };
+            let (x, y) = if element_id.is_some() {
+                (0, 0)
+            } else {
+                (
+                    args.get("x").and_then(|v| v.as_i64()).ok_or("missing x")? as i32,
+                    args.get("y").and_then(|v| v.as_i64()).ok_or("missing y")? as i32,
+                )
+            };
+            let space = parse_space(args.get("space"), Space::Last);
+            let button = args
+                .get("button")
+                .and_then(|v| v.as_str())
+                .unwrap_or("left");
+            let clicks = args.get("clicks").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let res = api
+                .click(x, y, space, button, clicks, element_id)
+                .map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(res)])
+        }
+        "desktop_type" => {
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or("missing text")?;
+            let clear = args
+                .get("clear_first")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let enter = args
+                .get("press_enter")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let res = api
+                .type_text(text, clear, enter)
+                .map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(res)])
+        }
+        "desktop_hotkey" => {
+            let keys = args
+                .get("keys")
+                .and_then(|v| v.as_str())
+                .ok_or("missing keys")?;
+            let res = api.hotkey(keys).map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(res)])
+        }
+        "desktop_drag" => {
+            let fx = args
+                .get("from_x")
+                .and_then(|v| v.as_i64())
+                .ok_or("missing from_x")? as i32;
+            let fy = args
+                .get("from_y")
+                .and_then(|v| v.as_i64())
+                .ok_or("missing from_y")? as i32;
+            let tx = args
+                .get("to_x")
+                .and_then(|v| v.as_i64())
+                .ok_or("missing to_x")? as i32;
+            let ty = args
+                .get("to_y")
+                .and_then(|v| v.as_i64())
+                .ok_or("missing to_y")? as i32;
+            let space = parse_space(args.get("space"), Space::Last);
+            let button = args
+                .get("button")
+                .and_then(|v| v.as_str())
+                .unwrap_or("left");
+            let mods: Vec<String> = args
+                .get("modifiers")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let dur = args
+                .get("duration_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(350);
+            let res = api
+                .drag(
+                    Point::new(fx, fy),
+                    Point::new(tx, ty),
+                    space,
+                    button,
+                    &mods,
+                    dur,
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(res)])
+        }
+        "desktop_scroll" => {
+            let dy = args.get("delta_y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let dx = args.get("delta_x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let res = api.scroll(dy, dx).map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(res)])
+        }
+        "desktop_batch" => {
+            let actions = args
+                .get("actions")
+                .and_then(|v| v.as_array())
+                .ok_or("missing actions array")?;
+            let mut logs = Vec::new();
+            for (idx, act) in actions.iter().enumerate() {
+                let kind = act
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .ok_or("action missing type")?;
+                let sub_tool = match kind {
+                    "click" => "desktop_click",
+                    "click_text" => "desktop_click_text",
+                    "type" => "desktop_type",
+                    "hotkey" => "desktop_hotkey",
+                    "drag" => "desktop_drag",
+                    "scroll" => "desktop_scroll",
+                    "wait" => "desktop_wait",
+                    other => return Err(format!("unsupported batch action type: {other}")),
+                };
+                let res = dispatch(sub_tool, act, ctx)?;
+                let msg = res
+                    .into_iter()
+                    .filter_map(|c| match c {
+                        Content::Text { text } => Some(text),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                logs.push(format!("#{}: {}", idx + 1, msg));
+            }
+            Ok(vec![Content::text(logs.join("\n"))])
+        }
+        "desktop_wait" => {
+            let mode = args
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("settle");
+            let timeout = args
+                .get("timeout_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(5000);
+            match mode {
+                "sleep" => {
+                    api.sleep(timeout).map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(format!("slept {timeout}ms"))])
+                }
+                "change" => {
+                    let region =
+                        parse_rect(args.get("region")).ok_or("change mode requires region")?;
+                    let min_diff = args
+                        .get("min_diff")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.02) as f32;
+                    let ok = api
+                        .wait_region_change(region, min_diff, timeout)
+                        .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(format!("changed={ok}"))])
+                }
+                _ => {
+                    let region =
+                        parse_rect(args.get("region")).ok_or("settle mode requires region")?;
+                    let stable = args
+                        .get("stable_ms")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(350);
+                    let ok = api
+                        .wait_region_settle(region, stable, timeout)
+                        .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(format!("settled={ok}"))])
+                }
+            }
+        }
+        "desktop_clipboard" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("get");
+            match action {
+                "set" => {
+                    let text = args
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .ok_or("set requires text")?;
+                    api.clipboard_set(text).map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text("clipboard updated")])
+                }
+                "formats" => {
+                    let formats = api.clipboard_formats().map_err(|e| e.to_string())?;
+                    let body = serde_json::to_string_pretty(&formats).map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(body)])
+                }
+                "set_image" => {
+                    let path = args
+                        .get("path")
+                        .and_then(|v| v.as_str())
+                        .ok_or("set_image requires path")?;
+                    api.clipboard_set_image_file(path)
+                        .map_err(|e| e.to_string())?;
+                    Ok(vec![Content::text(format!(
+                        "clipboard image updated from {path:?} as CF_DIB + PNG"
+                    ))])
+                }
+                "get" => {
+                    let val = api
+                        .clipboard_get()
+                        .map_err(|e| e.to_string())?
+                        .unwrap_or_default();
+                    Ok(vec![Content::text(val)])
+                }
+                other => Err(format!("unknown clipboard action: {other}")),
+            }
+        }
+        "desktop_run_code" => {
+            let want_ref = args
+                .get("get_api_reference")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let code = args.get("code").and_then(|v| v.as_str()).unwrap_or("");
+            if want_ref || code.trim().is_empty() {
+                return Ok(vec![Content::text(API_REFERENCE_DOC)]);
+            }
+            let res = ctx.runtime.lock().run(code).map_err(|e| e.to_string())?;
+            let status = if res.ok { "OK" } else { "ERROR" };
+            let mut out = format!("[{status}] rhai finished in {}ms", res.elapsed_ms);
+            if !res.stdout.trim().is_empty() {
+                out.push_str(&format!("\n--- stdout ---\n{}", res.stdout.trim_end()));
+            }
+            if !res.inspected_texts.is_empty() {
+                out.push_str(&format!(
+                    "\n--- inspect ---\n{}",
+                    res.inspected_texts.join("\n")
+                ));
+            }
+            if let Some(err) = res.error {
+                out.push_str(&format!("\n--- error ---\n{err}"));
+            }
+            if res.released_on_error > 0 {
+                out.push_str(&format!(
+                    "\n[AUTO_RELEASED] {} held inputs",
+                    res.released_on_error
+                ));
+            }
+            Ok(vec![Content::text(out)])
+        }
+        "desktop_reset" => {
+            let msg = ctx.runtime.lock().reset();
+            Ok(vec![Content::text(msg)])
+        }
+        "desktop_pick_color" => {
+            let x = args.get("x").and_then(|v| v.as_i64()).ok_or("missing x")? as i32;
+            let y = args.get("y").and_then(|v| v.as_i64()).ok_or("missing y")? as i32;
+            let space = parse_space(args.get("space"), Space::Px);
+            let (r, g, b) = api.pick_color(x, y, space).map_err(|e| e.to_string())?;
+            Ok(vec![Content::text(format!(
+                "rgb({r}, {g}, {b}) #{r:02X}{g:02X}{b:02X}"
+            ))])
+        }
+        "desktop_pixel_diff" => {
+            let design = parse_rect(args.get("design_rect")).ok_or("missing design_rect")?;
+            let rendered = parse_rect(args.get("rendered_rect")).ok_or("missing rendered_rect")?;
+            let tol = args.get("tolerance").and_then(|v| v.as_u64()).unwrap_or(8) as u8;
+            let save_heatmap_to = args
+                .get("save_heatmap_to")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let return_heatmap = args
+                .get("return_heatmap")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let rep = api
+                .pixel_diff(design, rendered, tol, save_heatmap_to, return_heatmap)
+                .map_err(|e| e.to_string())?;
+            let body = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
+            let mut blocks = vec![Content::text(body)];
+            if return_heatmap {
+                if let Some(ref png) = rep.heatmap_png {
+                    blocks.push(Content::png(png));
+                }
+            }
+            Ok(blocks)
+        }
+        other => Err(format!("unknown tool: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cu_perception::types::{IconMatch, TextMatch};
+    use cu_sandbox::api::{Observation, PixelDiffSummary, WindowSummary};
+    use cu_sandbox::error::SandboxResult;
+    use cu_sandbox::RhaiRuntime;
+
+    const TEST_PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    struct MockApi {
+        wins: Vec<WindowSummary>,
+        windows_calls: Mutex<Vec<(Option<String>, Option<String>)>>,
+        focused_hwnds: Mutex<Vec<isize>>,
+        closed_hwnds: Mutex<Vec<isize>>,
+        modal_hwnds: Mutex<Vec<isize>>,
+        image_paths: Mutex<Vec<String>>,
+        pixel_diff_calls: Mutex<Vec<(Option<String>, bool)>>,
+    }
+
+    impl MockApi {
+        fn new(wins: Vec<WindowSummary>) -> Self {
+            Self {
+                wins,
+                windows_calls: Mutex::new(Vec::new()),
+                focused_hwnds: Mutex::new(Vec::new()),
+                closed_hwnds: Mutex::new(Vec::new()),
+                modal_hwnds: Mutex::new(Vec::new()),
+                image_paths: Mutex::new(Vec::new()),
+                pixel_diff_calls: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    fn test_window(hwnd: isize, title: &str) -> WindowSummary {
+        WindowSummary {
+            hwnd,
+            pid: 1234,
+            process_name: "notepad.exe".into(),
+            title: title.into(),
+            class_name: "Notepad".into(),
+            left: 10,
+            top: 10,
+            right: 410,
+            bottom: 310,
+            is_foreground: false,
+            uipi_blocked: false,
+        }
+    }
+
+    fn context_for(api: &Arc<MockApi>) -> ToolContext {
+        let dyn_api: Arc<dyn CuaApi> = api.clone();
+        ToolContext {
+            api: Arc::clone(&dyn_api),
+            runtime: Mutex::new(Box::new(RhaiRuntime::new(dyn_api))),
+        }
+    }
+
+    impl CuaApi for MockApi {
+        fn windows(
+            &self,
+            process: Option<&str>,
+            title: Option<&str>,
+        ) -> SandboxResult<Vec<WindowSummary>> {
+            self.windows_calls
+                .lock()
+                .push((process.map(str::to_string), title.map(str::to_string)));
+            Ok(self.wins.clone())
+        }
+
+        fn focus(&self, hwnd: isize, _strict: bool) -> SandboxResult<()> {
+            self.focused_hwnds.lock().push(hwnd);
+            Ok(())
+        }
+
+        fn close_window(&self, hwnd: isize, _timeout_ms: u64) -> SandboxResult<bool> {
+            self.closed_hwnds.lock().push(hwnd);
+            Ok(true)
+        }
+
+        fn detect_modal(&self, hwnd: isize) -> SandboxResult<Option<isize>> {
+            self.modal_hwnds.lock().push(hwnd);
+            Ok(None)
+        }
+
+        fn observe(
+            &self,
+            _region: Option<Rect>,
+            _include_uia: bool,
+            _include_ocr: bool,
+            _include_image: bool,
+            _draw_som: bool,
+            _draw_grid: bool,
+        ) -> SandboxResult<Observation> {
+            Ok(Observation {
+                capture_rect: Rect::new(0, 0, 10, 10),
+                uia_elements: vec![],
+                text_matches: vec![],
+                png_bytes: None,
+                diff_percent: None,
+                unchanged: false,
+                note: String::new(),
+            })
+        }
+
+        fn find_text(
+            &self,
+            _query: &str,
+            _region: Option<Rect>,
+            _fuzzy: bool,
+        ) -> SandboxResult<Vec<TextMatch>> {
+            Ok(vec![])
+        }
+
+        fn find_icon(
+            &self,
+            _template_path: &str,
+            _region: Option<Rect>,
+            _threshold: f32,
+        ) -> SandboxResult<Vec<IconMatch>> {
+            Ok(vec![])
+        }
+
+        fn click(
+            &self,
+            _x: i32,
+            _y: i32,
+            _space: Space,
+            _button: &str,
+            _clicks: u32,
+            _element_id: Option<u32>,
+        ) -> SandboxResult<String> {
+            Ok("ok".into())
+        }
+
+        fn click_text(
+            &self,
+            _query: &str,
+            _region: Option<Rect>,
+            _fuzzy: bool,
+        ) -> SandboxResult<String> {
+            Ok("ok".into())
+        }
+
+        fn type_text(
+            &self,
+            _text: &str,
+            _clear_first: bool,
+            _press_enter: bool,
+        ) -> SandboxResult<String> {
+            Ok("ok".into())
+        }
+
+        fn hotkey(&self, _keys: &str) -> SandboxResult<String> {
+            Ok("ok".into())
+        }
+
+        fn drag(
+            &self,
+            _from: Point,
+            _to: Point,
+            _space: Space,
+            _button: &str,
+            _modifiers: &[String],
+            _duration_ms: u64,
+        ) -> SandboxResult<String> {
+            Ok("ok".into())
+        }
+
+        fn scroll(&self, _delta_y: i32, _delta_x: i32) -> SandboxResult<String> {
+            Ok("ok".into())
+        }
+
+        fn mouse_move_rel(
+            &self,
+            _dx: i32,
+            _dy: i32,
+            _steps: u32,
+            _duration_ms: u64,
+        ) -> SandboxResult<()> {
+            Ok(())
+        }
+
+        fn wait_region_change(
+            &self,
+            _region: Rect,
+            _min_diff: f32,
+            _timeout_ms: u64,
+        ) -> SandboxResult<bool> {
+            Ok(true)
+        }
+
+        fn wait_region_settle(
+            &self,
+            _region: Rect,
+            _stable_ms: u64,
+            _timeout_ms: u64,
+        ) -> SandboxResult<bool> {
+            Ok(true)
+        }
+
+        fn wait_text(
+            &self,
+            _query: &str,
+            _region: Option<Rect>,
+            _timeout_ms: u64,
+            _fuzzy: bool,
+        ) -> SandboxResult<bool> {
+            Ok(true)
+        }
+
+        fn sleep(&self, _ms: u64) -> SandboxResult<()> {
+            Ok(())
+        }
+
+        fn clipboard_get(&self) -> SandboxResult<Option<String>> {
+            Ok(Some("clip".into()))
+        }
+
+        fn clipboard_set(&self, _text: &str) -> SandboxResult<()> {
+            Ok(())
+        }
+
+        fn clipboard_formats(&self) -> SandboxResult<Vec<String>> {
+            Ok(vec!["CF_DIB".into(), "PNG".into()])
+        }
+
+        fn clipboard_set_image_file(&self, path: &str) -> SandboxResult<()> {
+            self.image_paths.lock().push(path.to_string());
+            Ok(())
+        }
+
+        fn pick_color(&self, _x: i32, _y: i32, _space: Space) -> SandboxResult<(u8, u8, u8)> {
+            Ok((0, 0, 0))
+        }
+
+        fn pixel_diff(
+            &self,
+            _design: Rect,
+            _rendered: Rect,
+            _tolerance: u8,
+            save_heatmap_to: Option<String>,
+            return_heatmap: bool,
+        ) -> SandboxResult<PixelDiffSummary> {
+            self.pixel_diff_calls
+                .lock()
+                .push((save_heatmap_to.clone(), return_heatmap));
+            Ok(PixelDiffSummary {
+                width: 2,
+                height: 2,
+                changed_pixels: 1,
+                diff_ratio: 0.25,
+                mean_abs_error: 4.0,
+                diff_bbox: Some([0, 0, 1, 1]),
+                heatmap_saved_to: save_heatmap_to,
+                heatmap_png: return_heatmap.then(|| TEST_PNG.to_vec()),
+            })
+        }
+
+        fn release_held(&self) -> usize {
+            0
+        }
+
+        fn reset_state(&self) -> String {
+            "reset".into()
+        }
+    }
+
+    fn first_text(blocks: &[Content]) -> &str {
+        match &blocks[0] {
+            Content::Text { text } => text,
+            Content::Image { .. } => panic!("expected first content block to be text"),
+        }
+    }
+
+    #[test]
+    fn desktop_windows_explicit_hwnd_takes_precedence() {
+        let api = Arc::new(MockApi::new(vec![test_window(111, "Should Not Be Used")]));
+        let ctx = context_for(&api);
+        let args = json!({
+            "action": "focus",
+            "hwnd": 777,
+            "process_name": "notepad.exe",
+            "title_contains": "Should"
+        });
+
+        let (blocks, is_error) = call_tool("desktop_windows", &args, &ctx);
+        assert!(!is_error);
+        assert_eq!(api.focused_hwnds.lock().as_slice(), &[777]);
+        assert!(api.windows_calls.lock().is_empty());
+        let text = first_text(&blocks);
+        assert!(text.contains("hwnd=777"));
+        assert!(!text.contains("Should Not Be Used"));
+    }
+
+    #[test]
+    fn desktop_windows_auto_resolves_first_matching_window() {
+        let api = Arc::new(MockApi::new(vec![
+            test_window(444, "Alpha - Notepad"),
+            test_window(555, "Second Match"),
+        ]));
+        let ctx = context_for(&api);
+        let args = json!({
+            "action": "focus",
+            "process_name": "notepad.exe",
+            "title_contains": "Alpha"
+        });
+
+        let (blocks, is_error) = call_tool("desktop_windows", &args, &ctx);
+        assert!(!is_error);
+        assert_eq!(api.focused_hwnds.lock().as_slice(), &[444]);
+        assert_eq!(
+            api.windows_calls.lock().as_slice(),
+            &[(Some("notepad.exe".to_string()), Some("Alpha".to_string()))]
+        );
+        let text = first_text(&blocks);
+        assert!(text.contains("resolved hwnd=444"));
+        assert!(text.contains("Alpha - Notepad"));
+    }
+
+    #[test]
+    fn desktop_windows_returns_window_not_found_on_no_match() {
+        let api = Arc::new(MockApi::new(vec![]));
+        let ctx = context_for(&api);
+        let args = json!({
+            "action": "detect_modal",
+            "process_name": "missing.exe",
+            "title_contains": " nowhere"
+        });
+
+        let (blocks, is_error) = call_tool("desktop_windows", &args, &ctx);
+        assert!(is_error);
+        assert!(first_text(&blocks).contains("WINDOW_NOT_FOUND"));
+        assert!(api.modal_hwnds.lock().is_empty());
+    }
+
+    #[test]
+    fn desktop_windows_close_and_detect_modal_use_resolved_hwnd() {
+        let api = Arc::new(MockApi::new(vec![test_window(321, "Resolved Window")]));
+        let ctx = context_for(&api);
+
+        let (close_blocks, close_error) = call_tool(
+            "desktop_windows",
+            &json!({"action": "close", "process_name": "notepad.exe"}),
+            &ctx,
+        );
+        assert!(!close_error);
+        assert_eq!(api.closed_hwnds.lock().as_slice(), &[321]);
+        assert!(first_text(&close_blocks).contains("resolved hwnd=321"));
+
+        let (modal_blocks, modal_error) = call_tool(
+            "desktop_windows",
+            &json!({"action": "detect_modal", "title_contains": "Resolved"}),
+            &ctx,
+        );
+        assert!(!modal_error);
+        assert_eq!(api.modal_hwnds.lock().as_slice(), &[321]);
+        assert!(first_text(&modal_blocks).contains("Resolved Window"));
+    }
+
+    #[test]
+    fn desktop_clipboard_set_image_forwards_png_path() {
+        let api = Arc::new(MockApi::new(vec![]));
+        let ctx = context_for(&api);
+        let args = json!({
+            "action": "set_image",
+            "path": "C:/tmp/example.png"
+        });
+
+        let (blocks, is_error) = call_tool("desktop_clipboard", &args, &ctx);
+        assert!(!is_error);
+        assert_eq!(
+            api.image_paths.lock().as_slice(),
+            &["C:/tmp/example.png".to_string()]
+        );
+        assert!(first_text(&blocks).contains("CF_DIB + PNG"));
+    }
+
+    #[test]
+    fn desktop_pixel_diff_forwards_heatmap_options_and_attaches_png() {
+        let api = Arc::new(MockApi::new(vec![]));
+        let ctx = context_for(&api);
+        let args = json!({
+            "design_rect": [0, 0, 2, 2],
+            "rendered_rect": [10, 10, 12, 12],
+            "tolerance": 8,
+            "save_heatmap_to": "C:/tmp/heatmap.png",
+            "return_heatmap": true
+        });
+
+        let (blocks, is_error) = call_tool("desktop_pixel_diff", &args, &ctx);
+        assert!(!is_error);
+        assert_eq!(
+            api.pixel_diff_calls.lock().as_slice(),
+            &[(Some("C:/tmp/heatmap.png".to_string()), true)]
+        );
+        assert_eq!(blocks.len(), 2);
+        assert!(first_text(&blocks).contains("heatmap_saved_to"));
+        match &blocks[1] {
+            Content::Image { mime_type, .. } => assert_eq!(mime_type, "image/png"),
+            Content::Text { .. } => panic!("expected second content block to be heatmap PNG"),
+        }
+    }
+}

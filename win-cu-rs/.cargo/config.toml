@@ -1,0 +1,6 @@
+[build]
+# Use fast parallel codegen in debug builds
+incremental = true
+
+[net]
+git-fetch-with-cli = true

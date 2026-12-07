@@ -1,0 +1,23 @@
+//! `cu-core`: P0 Windows desktop automation primitives for `win-cu-rs`.
+//!
+//! Includes:
+//! - Four-space coordinate geometry (`geometry`)
+//! - Per-Monitor DPI Aware V2 (`dpi`)
+//! - DWM window governance, strict focus, zero-OCR modal detection, UIPI elevation checks (`window`)
+//! - Deterministic RAII `InputGuard` + `KeyHold` anti-stuck-key driver (`input`)
+//! - DXGI Desktop Duplication -> WGC -> GDI capture chain (`capture`)
+//! - Physical kill-switch guardrails (`safety`)
+
+pub mod capture;
+pub mod dpi;
+pub mod error;
+pub mod geometry;
+pub mod input;
+pub mod safety;
+pub mod window;
+
+pub use capture::{CaptureBackend, CaptureChain, RawFrame};
+pub use error::{CuError, CuResult};
+pub use geometry::{CoordContext, NormPoint, Point, Rect, Space};
+pub use input::{ClipboardSnapshot, HeldKey, InputGuard, KeyHold};
+pub use window::{WindowInfo, WindowManager};

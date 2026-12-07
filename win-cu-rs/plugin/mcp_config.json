@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "win-cu-rs": {
+      "command": "d:\\Downloads\\windows-computer-use-main\\win-cu-rs\\target\\release\\win-cu-mcp.exe",
+      "args": [],
+      "env": {
+        "RUST_LOG": "info"
+      }
+    }
+  }
+}

@@ -11,18 +11,27 @@
 > **轻量、精准、不爆上下文的 Windows 原生桌面自动化 MCP 引擎**  
 > 默认零开销纯粹控电脑；需要录教程 / 出操作手册时，按需一键开启拟人录屏、标注截图、配音与 Word SOP 导出。
 
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
-[![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-23%20Passed-22C55E)](tests/test_core.py)
-[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](https://github.com/gongzhang9396-ui/windows-computer-use/releases/tag/v0.5.0)
+[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.0.0-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)
+[![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](win-cu-rs/README.md)
+[![MCP Ready](https://img.shields.io/badge/Protocol-MCP%20(20%20Tools)-10B981)](win-cu-rs/README.md)
+[![Tests](https://img.shields.io/badge/Rust%20Tests-111%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
+[![Zero Leak](https://img.shields.io/badge/1k%20WAL%20Soak-0%20Handle%20Growth-0EA5E9)](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)
 [![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
 ---
 
-> **重磅发布 — [win-cu-rs v3.0.0（Rust 原生跨应用工作流引擎）](win-cu-rs/README.md)**  
-> 彻底告别 Python 环境依赖：**`~3.4 MB`** `win-cu-mcp.exe` + **`344 KB`** 无状态 Chrome/Edge 原生桥接垫片 `win-cu-nm-shim.exe`（零 Python / 零 tokio），全面覆盖**日常办公 · 设计工作 · 视频剪辑 · 自媒体创作**四大高频实战场景：内置 `CapabilityRouter` + 11 套签名 `AppProfile`、WAL 监督离线 `ArtifactPipeline`（10 万行流式 CSV 防公式注入 / Office & WPS 兼容 OOXML XLSX·DOCX·PPTX / PDF / SRT·EDL）、中文 IMM32 `ImeBroker`、原生 `DialogBroker`、设计 `CanvasModel` + CIEDE2000/SVG 安全 QA、视频精确有理时间码 + `RenderSupervisor`、自媒体 `ContentPackage` + 默认 `DraftOnly` 防 A/B 漂移 `PublishBoundaryGuard`、`WorkflowCheckpoint` 断点续跑 + 人机接管、Job Object COM Worker 池、MV3 OOPIF 扩展与三路写前脱敏 `FlightRecorder`（**111/111 测试全绿、0 警告、1,000 事务浸泡 0 句柄泄漏**）。  
-> 👉 **[直接下载 Release v3.0.0](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)** · **[Rust 版完整说明与 20 个工具](win-cu-rs/README.md)** · **[冻结协议与 UnknownEffect 规范](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)**
+## `win-cu-rs v3.0.0` — 16 秒新品发布演示（日常办公 · 设计走查 · 视频剪辑 · 自媒体创作）
+
+> **零 Python / 零 Tokio 的 Rust 原生跨应用工作流引擎**：**`3.41 MB`** `win-cu-mcp.exe` + **`344 KB`** 无状态 Chrome/Edge 原生桥接垫片 `win-cu-nm-shim.exe` —— **111/111 实测全绿 · 0 警告 · 1,000 WAL 事务 0 句柄泄漏**。  
+> 👉 **[下载 Release v3.0.0 + SHA256SUMS](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)** · **[1080p 有声演示视频 (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.mp4)** · **[四大场景实战指南与实测基线](win-cu-rs/docs/v3.0.0-workflow-guide.md)** · **[冻结协议与 UnknownEffect 规范](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)**
+
+![win-cu-rs v3.0.0 16 秒演示](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.webp)
+
+| 1. 日常办公（`0.20 ms` 离线路由 · `4.06 ms` WAL XLSX） | 2. 设计走查（`0.14 ms` CIEDE2000 · 1px 对齐 · SVG 清洗） |
+| :---: | :---: |
+| ![日常办公离线闭环](docs/assets/v300_01_office.jpg) | ![设计与 UI 走查通道](docs/assets/v300_02_design.jpg) |
+| **3. 视频剪辑（`0.11 ms` 29.97fps SMPTE · SRT/EDL）** | **4. 自媒体与工作流 OS（`0.09 ms` 防 A/B 误发 · 人工接管）** |
+| ![视频时间轴与渲染监督](docs/assets/v300_03_video.jpg) | ![自媒体草稿护栏与人机接管](docs/assets/v300_04_selfmedia.jpg) |
 
 ---
 

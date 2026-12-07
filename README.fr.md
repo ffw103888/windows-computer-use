@@ -11,12 +11,20 @@
 > **Moteur MCP léger, précis et sobre en contexte pour l'automatisation native du bureau Windows.**  
 > Contrôle pur du bureau sans surcoût par défaut — et lorsque vous avez besoin de tutoriels ou de manuels SOP, activez à la demande la capture vidéo humanisée, les captures annotées, la voix off et l'export Word.
 
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
-[![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-23%20Passed-22C55E)](tests/test_core.py)
-[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](https://github.com/gongzhang9396-ui/windows-computer-use/releases/tag/v0.5.0)
+[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.0.0-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)
+[![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](win-cu-rs/README.md)
+[![MCP Ready](https://img.shields.io/badge/Protocol-MCP%20(20%20Tools)-10B981)](win-cu-rs/README.md)
+[![Tests](https://img.shields.io/badge/Rust%20Tests-111%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
 [![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
+
+---
+
+## `win-cu-rs v3.0.0` — Démo 16 s (Bureautique · Design QA · Montage Vidéo · Réseaux Sociaux)
+
+> **OS d'automatisation Rust natif (zéro Python, zéro Tokio)** : **`3,41 Mo`** `win-cu-mcp.exe` + **`344 Ko`** `win-cu-nm-shim.exe` (**111/111 tests réussis · 0 avertissement · 0 fuite de handles sur 1 000 transactions WAL**).  
+> 👉 **[Télécharger Release v3.0.0](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)** · **[Vidéo Démo 1080p (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.mp4)** · **[Guide 4 Verticaux](win-cu-rs/docs/v3.0.0-workflow-guide.md)**
+
+![Démo win-cu-rs v3.0.0](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.webp)
 
 ---
 

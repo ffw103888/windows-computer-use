@@ -1,5 +1,9 @@
 # `win-cu-rs` v3.0.0 — Native Rust Windows Desktop & Cross-App Workflow MCP OS
 
+![win-cu-rs v3.0.0 16s Showcase](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.webp)
+
+> 🎬 **[Watch 1080p Demo Video with Audio (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.mp4)** · 📖 **[Four-Vertical Workflow Guide & Live Benchmarks](docs/v3.0.0-workflow-guide.md)** · 🔒 **[Frozen Schemas & UnknownEffect Spec](docs/v2.0.0-schemas-and-unknown-effect.md)**
+
 Zero-Python, zero-`tokio`, native Rust Windows automation & multi-vertical workflow engine (**Daily Office · Design · Video Editing · Self-Media Creation**) shipping two minimal release binaries:
 - **`win-cu-mcp.exe`** (`~3.4 MB`): synchronous stdio JSON-RPC 2.0 MCP server + `--com-worker` Job-Object isolated COM subprocess runner.
 - **`win-cu-nm-shim.exe`** (`~344 KB`): stateless Chrome/Edge Native Messaging host shim (isolated from Chrome's exit Job Object so closing the browser never kills WAL/COM/HUD).
@@ -51,6 +55,61 @@ browser-extension/ (Chrome & Edge MV3 Service Worker + recursive OOPIF Target.se
   - `BenchmarkHarness` evaluates isolated `StableApp`, `Creative`, and `Web` suites against v2.0 SLO gates (`unsafe_actions = 0`, `handle_growth = 0` across 1,000-txn isolated-process soak test).
 - **Capture, Perception, Safety & 18 MCP Tools**:
   - Synchronous per-HWND `Windows.Graphics.Capture` -> `PrintWindow(PW_RENDERFULLCONTENT)` -> `DXGI` / `GDI`, `32x32` block-tiled diff, native `Windows.Media.Ocr`, `rayon` ZNCC, per-HWND `AdaptiveUiaCache` + `SetWinEventHook`, `WDA_EXCLUDEFROMCAPTURE` HUD, RAII `InputGuard`, `PolicyGuard` one-time approval tokens + `RiskLevel::Critical` AlwaysBlock, and atomic anchor-based `LayoutMemory`.
+
+## Demo Video (v3.0.0)
+
+> 3-minute live showcase: cross-app Office artifact generation -> Design pixel QA -> Video timeline ops -> Self-media draft with publish boundary -> crash-recovery replay. Full shot list: [`docs/v3.0.0-demo-script.md`](docs/v3.0.0-demo-script.md).
+
+| Scene | Highlight |
+|---|---|
+| S1 Cold start & policy | `win-cu-mcp.exe` boots -> MCP `initialize` -> `Alt+F4` blocked by `PolicyGuard` with one-time `pending_token` |
+| S2 Office artifacts | `desktop_artifact` generates `report.xlsx` (formula-injection neutralized) + `deck.pptx` with layout QA |
+| S3 Design QA | `desktop_operate(canvas_map)` 4-level canvas coordinates -> `design_qa` CIEDE2000 + 1px alignment audit |
+| S4 Video ops | `timeline_seek_calc` exact `RationalTime` -> `generate_srt`/`generate_edl` -> `render_supervise` liveness |
+| S5 Self-media draft | `content_draft` maps to 7 platforms -> `PublishBoundaryGuard` keeps `PublishNow` disabled |
+| S6 Crash recovery | Kill mid-transaction -> `workflow_resume` skips completed irreversible steps (0% duplicate) |
+| S7 Handoff | `handoff` releases modifiers + freezes txns -> human types -> `AgentWrite` lease resumes cleanly |
+
+## Quick Start
+
+### 1. Download / Build
+
+```powershell
+# Prebuilt: win-cu-mcp.exe (~3.4 MB) + win-cu-nm-shim.exe (~344 KB), zero runtime deps
+cargo build --release --bins   # from source, gnullvm + llvm-mingw toolchain
+```
+
+### 2. Register as MCP Server
+
+```json
+{
+  "mcpServers": {
+    "win-cu-rs": {
+      "command": "C:\\path\\to\\win-cu-mcp.exe",
+      "args": [],
+      "env": { "RUST_LOG": "info" }
+    }
+  }
+}
+```
+
+### 3. 20 MCP Tools (100% backward compatible)
+
+| Group | Tools |
+|---|---|
+| Windows & perception | `desktop_windows`, `desktop_observe`, `desktop_find_text`, `desktop_click_text`, `desktop_wait_text` |
+| Precision input | `desktop_click`, `desktop_type`, `desktop_hotkey`, `desktop_drag`, `desktop_scroll`, `desktop_batch`, `desktop_wait` |
+| Orchestration | `desktop_run_code`, `desktop_reset`, `desktop_app_script`, `desktop_clipboard` |
+| Design QA | `desktop_pick_color`, `desktop_pixel_diff` |
+| High-level workflow (v2.1+) | `desktop_operate` (capability router: canvas_map / design_qa / timeline_seek_calc / render_supervise / content_draft / publish_guard / workflow_resume / handoff) |
+| Offline artifacts (v2.1+) | `desktop_artifact` (CSV/XLSX/DOCX/PPTX/PDF inspect + generate_srt / generate_edl) |
+
+## Security & Scope
+
+- **No privilege escalation**: elevated/UAC windows surface `ADMIN_UIPI_BLOCKED`; Windows UIPI is never bypassed.
+- **Publish-safe by default**: `DraftOnly` communication commits and disabled-by-default `PublishNow`/`SchedulePublish` with anti-A/B-swap button verification.
+- **Physical kill-switch**: cursor to `(0,0)`, `Pause`, or `Ctrl+Alt+Shift+Q` -> emergency stop + LIFO release of all held inputs.
+- **Denylist honesty**: `PolicyGuard` prevents accidental high-risk actions; it is a guardrail, not an adversarial sandbox.
 
 ## Build & Verification
 

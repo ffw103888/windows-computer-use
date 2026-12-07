@@ -11,12 +11,20 @@
 > **Leichtgewichtige, präzise und kontextschonende MCP-Engine für native Windows-Desktop-Automatisierung.**  
 > Standardmäßig reine Desktop-Steuerung ohne Overhead — und wenn Tutorials oder SOP-Handbücher gebraucht werden, lassen sich menschenähnliche Videoaufnahme, annotierte Screenshots, Sprachausgabe und Word-Export gezielt zuschalten.
 
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](src/win_cu)
-[![MCP Ready](https://img.shields.io/badge/Protocol-MCP-10B981)](src/win_cu/mcp_server.py)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-23%20Passed-22C55E)](tests/test_core.py)
-[![Release](https://img.shields.io/badge/Release-v0.5.0-6366F1)](https://github.com/gongzhang9396-ui/windows-computer-use/releases/tag/v0.5.0)
+[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.0.0-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)
+[![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](win-cu-rs/README.md)
+[![MCP Ready](https://img.shields.io/badge/Protocol-MCP%20(20%20Tools)-10B981)](win-cu-rs/README.md)
+[![Tests](https://img.shields.io/badge/Rust%20Tests-111%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
 [![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
+
+---
+
+## `win-cu-rs v3.0.0` — 16s Launch-Showcase (Office · Design-QA · Videoschnitt · Social-Media)
+
+> **Zero-Python, Zero-Tokio Native-Rust-Workflow-OS**: **`3,41 MB`** `win-cu-mcp.exe` + **`344 KB`** zustandsloser Chrome/Edge-Shim `win-cu-nm-shim.exe` (**111/111 Tests bestanden · 0 Warnungen · 0 Handle-Leaks über 1.000 WAL-Transaktionen**).  
+> 👉 **[Release v3.0.0 herunterladen](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.0.0)** · **[1080p Demo-Video (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.mp4)** · **[4-Szenarien-Leitfaden](win-cu-rs/docs/v3.0.0-workflow-guide.md)**
+
+![win-cu-rs v3.0.0 Showcase](https://github.com/ffw103888/windows-computer-use/releases/download/v3.0.0/win-cu-rs-v3.0.0-showcase.webp)
 
 ---
 

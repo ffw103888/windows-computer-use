@@ -12,6 +12,7 @@ use image::{ColorType, ImageEncoder};
 use parking_lot::Mutex;
 use serde_json::json;
 
+use cu_core::audit::AuditLog;
 use cu_core::capture::{CaptureChain, RawFrame};
 use cu_core::dpi::primary_monitor_rect;
 use cu_core::events::{DesktopEvent, WinEventMonitor};
@@ -309,6 +310,7 @@ pub struct DesktopEngine {
     _events: Option<WinEventMonitor>,
     hud: Mutex<Option<HudOverlay>>,
     policy: PolicyGuard,
+    audit: AuditLog,
     guard: InputGuard,
     coord: Mutex<CoordContext>,
     target_hwnd: Mutex<Option<isize>>,
@@ -355,6 +357,7 @@ impl DesktopEngine {
             _events: events,
             hud: Mutex::new(None),
             policy: PolicyGuard::new(),
+            audit: AuditLog::new(),
             guard: InputGuard::new(),
             coord: Mutex::new(CoordContext::new(desktop_rect)),
             target_hwnd: Mutex::new(None),
@@ -783,6 +786,41 @@ impl CuaApi for DesktopEngine {
                     "win32_input_sent": false
                 }),
             ));
+        }
+
+        if let Some(expected_fid) = options.expected_frame_id {
+            let current_fid = self.frame_seq.load(Ordering::SeqCst);
+            if current_fid != expected_fid {
+                self.audit.record(
+                    "STALE_FRAME_ABORT",
+                    "Medium",
+                    "click",
+                    self.target_hwnd.lock().unwrap_or(0),
+                    format!("expected_frame_id={expected_fid} current={current_fid}"),
+                );
+                return Err(SandboxError::Api(format!(
+                    "STALE_FRAME_ABORT: expected frame_id={expected_fid}, current frame_id={current_fid}; re-observe before clicking"
+                )));
+            }
+        }
+        // Pre-click TOCTOU check: verify the top-level window under `px` has not been replaced
+        // by an unexpected dialog/window since `target_hwnd` was focused.
+        if let Some(expected_hwnd) = *self.target_hwnd.lock() {
+            if let Some(actual_root) = self.window_mgr.root_window_at_point(px) {
+                if actual_root != expected_hwnd {
+                    self.audit.record(
+                        "TOCTOU_WINDOW_CHANGED",
+                        "High",
+                        "click",
+                        actual_root,
+                        format!("expected_hwnd={expected_hwnd} actual_root={actual_root}"),
+                    );
+                    return Err(SandboxError::Api(format!(
+                        "TOCTOU_WINDOW_CHANGED: point ({},{}) now hits hwnd={actual_root} instead of target hwnd={expected_hwnd}",
+                        px.x, px.y
+                    )));
+                }
+            }
         }
 
         self.maybe_show_hud(verify_roi, options.hud);

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
@@ -20,16 +20,17 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetLastActivePopup,
-    GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, GWL_EXSTYLE, GW_OWNER, HWND_TOP, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, WM_CLOSE, WS_EX_DLGMODALFRAME, WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow,
+    GetLastActivePopup, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT,
+    GWL_EXSTYLE, GW_OWNER, HWND_TOP, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, WM_CLOSE,
+    WS_EX_DLGMODALFRAME, WS_EX_TOOLWINDOW,
 };
 
 use crate::dpi::init_dpi_awareness;
 use crate::error::{win32_err, CuError, CuResult};
-use crate::geometry::Rect;
+use crate::geometry::{Point, Rect};
 
 #[derive(Debug, Clone)]
 pub struct WindowInfo {
@@ -437,6 +438,20 @@ impl WindowManager {
             GetWindowThreadProcessId(h, Some(&mut pid));
         }
         Ok(pid_is_elevated(pid))
+    }
+
+    /// Resolve the top-level root HWND currently under physical screen coordinate `px`
+    /// (`WindowFromPoint` + `GetAncestor(GA_ROOT)`) for pre-click TOCTOU verification.
+    pub fn root_window_at_point(&self, px: Point) -> Option<isize> {
+        unsafe {
+            let h = WindowFromPoint(POINT { x: px.x, y: px.y });
+            if h.0.is_null() {
+                return None;
+            }
+            let root = GetAncestor(h, GA_ROOT);
+            let final_h = if root.0.is_null() { h } else { root };
+            Some(from_hwnd(final_h))
+        }
     }
 }
 

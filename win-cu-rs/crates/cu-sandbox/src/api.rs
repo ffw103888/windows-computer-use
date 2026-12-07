@@ -67,6 +67,10 @@ pub struct ActionOptions {
     /// Optional server-issued one-time approval token to authorize a `POLICY_BLOCKED` high-risk action.
     #[serde(default)]
     pub approval_token: Option<String>,
+    /// Optional `frame_id` from the latest `desktop_observe`; if the screen advanced past this frame,
+    /// the action aborts with `STALE_FRAME_ABORT` to prevent acting on outdated visual state.
+    #[serde(default)]
+    pub expected_frame_id: Option<u64>,
 }
 
 const fn default_max_retries() -> u32 {
@@ -81,6 +85,7 @@ impl Default for ActionOptions {
             dry_run: false,
             hud: false,
             approval_token: None,
+            expected_frame_id: None,
         }
     }
 }

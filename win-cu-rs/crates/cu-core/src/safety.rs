@@ -418,6 +418,63 @@ impl PolicyGuard {
         Err(self.issue_block(reason, risk, fp, target_hwnd))
     }
 
+    /// Evaluate an application-native script (e.g., Photoshop ExtendScript JSX) before COM Invoke
+    /// so `system.callSystem`, `app.system()`, and `File/Folder.remove()` cannot bypass keyboard guardrails.
+    pub fn check_app_script(
+        &self,
+        app: &str,
+        script: &str,
+        approval_token: Option<&str>,
+    ) -> Result<(), PolicyBlock> {
+        let norm = normalize_for_policy(script);
+        const DANGEROUS_EXTENDSCRIPT: &[(&str, &str, RiskLevel)] = &[
+            (
+                "system.callsystem",
+                "ExtendScript system.callSystem shell execution",
+                RiskLevel::Critical,
+            ),
+            (
+                "app.system(",
+                "Photoshop app.system() shell execution",
+                RiskLevel::Critical,
+            ),
+            (
+                ".execute()",
+                "ExtendScript File.execute() launches external binary",
+                RiskLevel::High,
+            ),
+            (
+                ".remove()",
+                "ExtendScript File/Folder.remove() deletes filesystem entries",
+                RiskLevel::High,
+            ),
+        ];
+        let mut finding: Option<(String, RiskLevel)> = None;
+        for (pat, reason, risk) in DANGEROUS_EXTENDSCRIPT {
+            if norm.contains(pat) {
+                finding = Some((format!("{app} script blocked: {reason}"), *risk));
+                break;
+            }
+        }
+        if finding.is_none() {
+            if let Some((reason, risk)) = detect_dangerous_text(&norm, true) {
+                finding = Some((format!("{app} script blocked: {reason}"), risk));
+            }
+        }
+        let Some((reason, risk)) = finding else {
+            return Ok(());
+        };
+        let fp = action_fingerprint(&format!("app_script:{app}"), &norm, 0);
+        if risk != RiskLevel::Critical {
+            if let Some(tok) = approval_token {
+                if self.consume_token(tok, &fp, 0) {
+                    return Ok(());
+                }
+            }
+        }
+        Err(self.issue_block(reason, risk, fp, 0))
+    }
+
     /// Evaluate typed text (including rolling per-HWND session buffer to catch split-typing).
     pub fn check_type_text(
         &self,
@@ -525,6 +582,18 @@ mod tests {
             .check_clipboard_text("p^o^w^e^r^s^h^e^l^l -enc AAAA", 2, "explorer.exe", None)
             .unwrap_err();
         assert!(clip.reason.contains("clipboard payload blocked"));
+
+        // ExtendScript shell/file bypass is caught at the unified policy layer.
+        let ps_shell = guard
+            .check_app_script("photoshop", "app.system('calc.exe')", None)
+            .unwrap_err();
+        assert_eq!(ps_shell.risk, RiskLevel::Critical);
+        assert!(ps_shell.pending_token.is_none());
+        let ps_del = guard
+            .check_app_script("photoshop", "new File('C:/a.psd').remove()", None)
+            .unwrap_err();
+        assert_eq!(ps_del.risk, RiskLevel::High);
+        assert!(ps_del.pending_token.is_some());
     }
 
     #[test]

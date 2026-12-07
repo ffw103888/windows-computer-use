@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.0.0] - 2026-12-07
+
+Production v1.0.0 release: unified side-effect policy enforcement, pre-click TOCTOU & stale-frame guards, untrusted screen provenance framing, tamper-evident hash-chained audit ledger, and synchronized documentation.
+
+### Added
+
+- **Hash-chained `AuditLog` (`cu-core/src/audit.rs`)**: records policy blocks, stale-frame aborts, and TOCTOU interventions in a tamper-evident FNV-1a hash chain (`verify_chain()`) with redacted summaries.
+- **Unified `PolicyGuard::check_app_script`**: `desktop_app_script` (Photoshop ExtendScript / CorelDRAW / Office COM) now passes through the same policy gate, blocking `system.callSystem`, `app.system()`, `.execute()`, and `.remove()` unless explicitly authorized (and permanently blocking `RiskLevel::Critical` shell execution).
+- **Pre-click TOCTOU & stale-frame protection**: `desktop_click` verifies `expected_frame_id` (`STALE_FRAME_ABORT`) and checks `WindowFromPoint` + `GetAncestor(GA_ROOT)` (`TOCTOU_WINDOW_CHANGED`) right before sending input.
+- **Untrusted screen content provenance**: `desktop_observe` explicitly frames UIA/OCR output with `[UNTRUSTED_DESKTOP_CONTENT]` to isolate screen data from instructions.
+
 ## [0.5.1] - 2026-12-07
 
 PolicyGuard clipboard-paste & UAC Critical AlwaysBlock hardening, plus black-frame cache guard and `frame_id`/`base_frame_id` tracking.
@@ -52,7 +63,7 @@ P0 concurrency, coordinate alignment, COM STA safety, and UIA scoping hardening.
 - **`InputGuard` lock race & non-blocking key-up (`cu-core`)**: `press()` now holds `self.held.lock()` across `send_down` + push to eliminate concurrent `release_all()` races; `release()`/`release_all()` pop under lock and send `send_up` outside the lock, re-recording failed keys on `poisoned` for retry/diagnostics.
 - **Per-HWND `AdaptiveUiaCache` (`cu-perception`)**: switched cache keys from `(pid, class_name)` to `(pid, hwnd)` so one loading Chromium/Electron tab cannot blacklist sibling browser windows, added a 500ms minimum interval between consecutive 0-element probes, excluded errored/timed-out scans and minimized/hidden windows (allowing maximized GPU apps to cache), and added bounded capacity eviction.
 
-## [0.2.0] - 2026-12-20
+## [0.2.0] - 2026-12-07
 
 Application semantic adapters, perceptual action verification, dry-run previews, and Windows integration CI.
 

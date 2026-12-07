@@ -8,6 +8,7 @@
 //! - DXGI Desktop Duplication -> WGC -> GDI capture chain (`capture`)
 //! - Physical kill-switch guardrails (`safety`)
 
+pub mod audit;
 pub mod capture;
 pub mod dpi;
 pub mod error;
@@ -18,6 +19,7 @@ pub mod input;
 pub mod safety;
 pub mod window;
 
+pub use audit::{AuditEntry, AuditLog};
 pub use capture::{CaptureBackend, CaptureChain, RawFrame};
 pub use error::{CuError, CuResult};
 pub use events::{DesktopEvent, WinEventMonitor};

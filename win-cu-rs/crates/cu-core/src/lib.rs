@@ -11,6 +11,7 @@
 pub mod capture;
 pub mod dpi;
 pub mod error;
+pub mod events;
 pub mod geometry;
 pub mod hud;
 pub mod input;
@@ -19,6 +20,7 @@ pub mod window;
 
 pub use capture::{CaptureBackend, CaptureChain, RawFrame};
 pub use error::{CuError, CuResult};
+pub use events::{DesktopEvent, WinEventMonitor};
 pub use geometry::{CoordContext, NormPoint, Point, Rect, Space};
 pub use hud::HudOverlay;
 pub use input::{ClipboardSnapshot, HeldKey, InputGuard, KeyHold};

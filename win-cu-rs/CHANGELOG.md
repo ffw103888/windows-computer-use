@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0] - 2026-12-07
+
+End-to-end MCP exposure for per-HWND WGC capture, capture-excluded HUD highlights, `SetWinEventHook` event-driven UIA invalidation, and CorelDRAW/Office COM adapters.
+
+### Added
+
+- **Per-HWND WGC `desktop_observe(hwnd=...)`**: `desktop_observe` now accepts an optional `hwnd` parameter wired through `CuaApi::observe_window` -> `CaptureChain::capture_window` (`WGC -> PrintWindow(PW_RENDERFULLCONTENT) -> DXGI/GDI`) so MCP callers can capture occluded/GPU-composited windows directly.
+- **Optional `hud=true` on `desktop_click` / `desktop_drag`**: lazy-initializes the `WDA_EXCLUDEFROMCAPTURE` `HudOverlay` inside `DesktopEngine` to highlight target ROIs without ever polluting screen captures or OCR.
+- **Event-driven UIA cache invalidation (`cu-core/src/events.rs`)**: `WinEventMonitor` subscribes to `EVENT_SYSTEM_FOREGROUND` and `EVENT_OBJECT_DESTROY` via `SetWinEventHook(WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)` on a dedicated message-pump thread, immediately invalidating `(pid, hwnd)` entries in `AdaptiveUiaCache`.
+- **CorelDRAW & Office (Excel / Word) COM adapters (`cu-adapters`)**: `CorelDrawComAdapter` (`CorelDRAW.Application`) and `OfficeComAdapter` (`Excel.Application` / `Word.Application`) attach via ROT `GetActiveObject` (never cold-launching), run on STA threads with hard timeout and `CoCancelCall`, and are exposed through `desktop_app_script(app="photoshop" | "coreldraw" | "excel" | "word", ...)`.
+
 ## [0.3.0] - 2026-12-07
 
 Real `Windows.Graphics.Capture` (WGC) per-HWND capture, Photoshop COM `IMessageFilter` + `CoCancelCall`, and `WDA_EXCLUDEFROMCAPTURE` click-through HUD overlay.

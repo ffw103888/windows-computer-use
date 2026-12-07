@@ -4,10 +4,14 @@
 //! semantically richer and safer than pixel-level input automation. v0.2 ships a
 //! Photoshop COM `DoJavaScript` proof-of-concept adapter.
 
+pub mod coreldraw;
+pub mod office;
 pub mod photoshop;
 
 use thiserror::Error;
 
+pub use coreldraw::CorelDrawComAdapter;
+pub use office::{OfficeApp, OfficeComAdapter};
 pub use photoshop::{probe_photoshop_com, PhotoshopComAdapter};
 
 /// Errors produced by application semantic adapters.

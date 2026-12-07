@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use image::codecs::png::PngEncoder;
@@ -12,7 +13,9 @@ use serde_json::json;
 
 use cu_core::capture::{CaptureChain, RawFrame};
 use cu_core::dpi::primary_monitor_rect;
+use cu_core::events::{DesktopEvent, WinEventMonitor};
 use cu_core::geometry::{CoordContext, Point, Rect, Space};
+use cu_core::hud::HudOverlay;
 use cu_core::input::{clipboard, keyboard, mouse, InputGuard, MouseButton};
 use cu_core::window::WindowManager;
 
@@ -300,7 +303,9 @@ pub struct DesktopEngine {
     uia: Mutex<Option<WinUiaScanner>>,
     ocr: Mutex<Option<WinRtOcr>>,
     capture: Mutex<CaptureChain>,
-    adaptive: AdaptiveUiaCache,
+    adaptive: Arc<AdaptiveUiaCache>,
+    _events: Option<WinEventMonitor>,
+    hud: Mutex<Option<HudOverlay>>,
     guard: InputGuard,
     coord: Mutex<CoordContext>,
     target_hwnd: Mutex<Option<isize>>,
@@ -327,19 +332,45 @@ impl DesktopEngine {
         };
         let capture = CaptureChain::new().map_err(map_err)?;
         let desktop_rect = primary_monitor_rect();
+        let adaptive = Arc::new(AdaptiveUiaCache::new());
+        let adaptive_for_events = Arc::clone(&adaptive);
+        let events = WinEventMonitor::spawn(move |ev| match ev {
+            DesktopEvent::ForegroundChanged { pid, hwnd }
+            | DesktopEvent::WindowDestroyed { pid, hwnd } => {
+                adaptive_for_events.invalidate(pid, hwnd);
+            }
+        })
+        .ok();
 
         Ok(Self {
             window_mgr,
             uia: Mutex::new(uia),
             ocr: Mutex::new(ocr),
             capture: Mutex::new(capture),
-            adaptive: AdaptiveUiaCache::new(),
+            adaptive,
+            _events: events,
+            hud: Mutex::new(None),
             guard: InputGuard::new(),
             coord: Mutex::new(CoordContext::new(desktop_rect)),
             target_hwnd: Mutex::new(None),
             last_frame: Mutex::new(None),
             last_uia_elements: Mutex::new(Vec::new()),
         })
+    }
+
+    fn maybe_show_hud(&self, rect: Rect, enabled: bool) {
+        if !enabled || !rect.is_valid() {
+            return;
+        }
+        let mut slot = self.hud.lock();
+        if slot.is_none() {
+            if let Ok(overlay) = HudOverlay::spawn() {
+                *slot = Some(overlay);
+            }
+        }
+        if let Some(ref overlay) = *slot {
+            overlay.highlight(rect, [0, 200, 255, 220], 3, Duration::from_millis(600));
+        }
     }
 
     fn resolve_click_target(
@@ -531,6 +562,74 @@ impl CuaApi for DesktopEngine {
         })
     }
 
+    fn observe_window(
+        &self,
+        hwnd: isize,
+        region: Option<Rect>,
+        include_uia: bool,
+        include_ocr: bool,
+        include_image: bool,
+        draw_som: bool,
+        draw_grid: bool,
+    ) -> SandboxResult<Observation> {
+        let cap_rect = match region {
+            Some(r) => r,
+            None => self.window_mgr.clean_rect(hwnd).map_err(map_err)?,
+        };
+        let frame = self
+            .capture
+            .lock()
+            .capture_window(hwnd, cap_rect)
+            .map_err(map_err)?;
+        self.coord.lock().window_rect = Some(cap_rect);
+        self.coord.lock().last_rect = Some(frame.region);
+
+        let mut uia_elements: Vec<UIElement> = Vec::new();
+        if include_uia {
+            if let Some(ref mut scanner) = *self.uia.lock() {
+                let res = if region.is_some() {
+                    scanner.seed_roots_in_region(hwnd, frame.region)
+                } else {
+                    scanner.scan_window(hwnd, frame.region)
+                };
+                if let Ok(elems) = res {
+                    uia_elements = elems;
+                }
+            }
+        }
+        *self.last_uia_elements.lock() = uia_elements.clone();
+
+        let mut text_matches = Vec::new();
+        if include_ocr {
+            if let Some(ref mut ocr) = *self.ocr.lock() {
+                if let Ok(lines) = ocr.recognize(&frame) {
+                    text_matches = lines;
+                }
+            }
+        }
+
+        let png_bytes = if include_image {
+            Some(encode_frame_png(
+                &frame,
+                &uia_elements,
+                draw_som,
+                draw_grid,
+            )?)
+        } else {
+            None
+        };
+
+        Ok(Observation {
+            capture_rect: frame.region,
+            uia_elements,
+            text_matches,
+            png_bytes,
+            diff_percent: None,
+            unchanged: false,
+            note: format!("per_window_capture hwnd={hwnd}"),
+        })
+    }
+
     fn find_text(
         &self,
         query: &str,
@@ -644,6 +743,8 @@ impl CuaApi for DesktopEngine {
                 }),
             ));
         }
+
+        self.maybe_show_hud(verify_roi, options.hud);
 
         let act = || self.execute_click_at(px, button, clicks);
         if !options.verify {
@@ -828,6 +929,14 @@ impl CuaApi for DesktopEngine {
                 }),
             ));
         }
+
+        let drag_box = Rect::new(
+            p_from.x.min(p_to.x) - 8,
+            p_from.y.min(p_to.y) - 8,
+            p_from.x.max(p_to.x) + 8,
+            p_from.y.max(p_to.y) + 8,
+        );
+        self.maybe_show_hud(drag_box, options.hud);
 
         self.guard
             .run_guarded(|g| {

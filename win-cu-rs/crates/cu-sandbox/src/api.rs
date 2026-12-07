@@ -61,6 +61,9 @@ pub struct ActionOptions {
     /// Resolve and validate the action but send zero Win32 input.
     #[serde(default)]
     pub dry_run: bool,
+    /// Briefly highlight the target ROI using the capture-excluded (`WDA_EXCLUDEFROMCAPTURE`) HUD.
+    #[serde(default)]
+    pub hud: bool,
 }
 
 const fn default_max_retries() -> u32 {
@@ -73,6 +76,7 @@ impl Default for ActionOptions {
             verify: false,
             max_retries: default_max_retries(),
             dry_run: false,
+            hud: false,
         }
     }
 }
@@ -209,6 +213,26 @@ pub trait CuaApi: Send + Sync {
         draw_som: bool,
         draw_grid: bool,
     ) -> SandboxResult<Observation>;
+    /// Observe a specific window (`hwnd`, including occluded windows) via WGC -> PrintWindow -> DXGI/GDI.
+    fn observe_window(
+        &self,
+        _hwnd: isize,
+        region: Option<Rect>,
+        include_uia: bool,
+        include_ocr: bool,
+        include_image: bool,
+        draw_som: bool,
+        draw_grid: bool,
+    ) -> SandboxResult<Observation> {
+        self.observe(
+            region,
+            include_uia,
+            include_ocr,
+            include_image,
+            draw_som,
+            draw_grid,
+        )
+    }
     fn find_text(
         &self,
         query: &str,

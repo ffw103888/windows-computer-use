@@ -5,7 +5,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 
-use cu_adapters::{AppAdapter, PhotoshopComAdapter};
+use cu_adapters::{AppAdapter, CorelDrawComAdapter, OfficeComAdapter, PhotoshopComAdapter};
 use cu_core::geometry::{Point, Rect, Space};
 use cu_sandbox::api::{ActionOptions, CuaApi};
 use cu_sandbox::runtime::{ScriptRuntime, API_REFERENCE_DOC};
@@ -59,6 +59,7 @@ fn action_options(args: &Value) -> ActionOptions {
         verify: bool_arg(args, "verify", false),
         max_retries: u32_arg(args, "max_retries", 1),
         dry_run: bool_arg(args, "dry_run", false),
+        hud: bool_arg(args, "hud", false),
     }
 }
 
@@ -126,6 +127,7 @@ pub fn list_tools() -> Vec<Value> {
             "desktop_observe",
             "Capture target window/region with cached UIA controls, optional WinRT OCR, frame-diff dedup, and optional PNG screenshot.",
             json!({
+                "hwnd": { "type": "integer", "description": "Optional target window HWND for occluded/per-window WGC -> PrintWindow -> DXGI/GDI capture." },
                 "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
                 "include_uia": { "type": "boolean", "default": true },
                 "include_ocr": { "type": "boolean", "default": false },
@@ -140,6 +142,7 @@ pub fn list_tools() -> Vec<Value> {
             "Zero-image hybrid UIA + WinRT OCR text search supporting '|' OR queries and fuzzy fallback.",
             json!({
                 "query": { "type": "string" },
+                "hwnd": { "type": "integer", "description": "Optional target window HWND for occluded/per-window WGC -> PrintWindow -> DXGI/GDI capture." },
                 "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
                 "fuzzy": { "type": "boolean", "default": true }
             }),
@@ -150,6 +153,7 @@ pub fn list_tools() -> Vec<Value> {
             "Find visible text via UIA + WinRT OCR and click it in 1 round-trip with zero screenshot tokens.",
             json!({
                 "query": { "type": "string" },
+                "hwnd": { "type": "integer", "description": "Optional target window HWND for occluded/per-window WGC -> PrintWindow -> DXGI/GDI capture." },
                 "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
                 "fuzzy": { "type": "boolean", "default": true }
             }),
@@ -160,6 +164,7 @@ pub fn list_tools() -> Vec<Value> {
             "Poll hybrid UIA + WinRT OCR until text appears (supports '|' OR queries).",
             json!({
                 "query": { "type": "string" },
+                "hwnd": { "type": "integer", "description": "Optional target window HWND for occluded/per-window WGC -> PrintWindow -> DXGI/GDI capture." },
                 "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
                 "timeout_ms": { "type": "integer", "default": 15000 },
                 "fuzzy": { "type": "boolean", "default": false }
@@ -178,7 +183,8 @@ pub fn list_tools() -> Vec<Value> {
                 "clicks": { "type": "integer", "default": 1 },
                 "verify": { "type": "boolean", "default": false },
                 "max_retries": { "type": "integer", "default": 1 },
-                "dry_run": { "type": "boolean", "default": false }
+                "dry_run": { "type": "boolean", "default": false },
+                "hud": { "type": "boolean", "default": false }
             }),
             &[],
         ),
@@ -216,7 +222,8 @@ pub fn list_tools() -> Vec<Value> {
                 "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
                 "modifiers": { "type": "array", "items": { "type": "string" } },
                 "duration_ms": { "type": "integer", "default": 350 },
-                "dry_run": { "type": "boolean", "default": false }
+                "dry_run": { "type": "boolean", "default": false },
+                "hud": { "type": "boolean", "default": false }
             }),
             &["from_x", "from_y", "to_x", "to_y"],
         ),
@@ -242,6 +249,7 @@ pub fn list_tools() -> Vec<Value> {
             "Wait for local region change/settle or fixed sleep.",
             json!({
                 "mode": { "type": "string", "enum": ["change", "settle", "sleep"], "default": "settle" },
+                "hwnd": { "type": "integer", "description": "Optional target window HWND for occluded/per-window WGC -> PrintWindow -> DXGI/GDI capture." },
                 "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
                 "min_diff": { "type": "number", "default": 0.02 },
                 "stable_ms": { "type": "integer", "default": 350 },
@@ -276,9 +284,9 @@ pub fn list_tools() -> Vec<Value> {
         ),
         tool_def(
             "desktop_app_script",
-            "Run an application-native semantic script through a registered app adapter. v0.2 PoC: Photoshop COM DoJavaScript JSX. Use dry_run=true to preview without invoking COM.",
+            "Run an application-native semantic script/command through a registered COM adapter: photoshop (JSX), coreldraw (version/active_document/document_count), excel/word (version/active_name/count). Use dry_run=true to preview without invoking COM.",
             json!({
-                "app": { "type": "string", "enum": ["photoshop"] },
+                "app": { "type": "string", "enum": ["photoshop", "coreldraw", "excel", "word"] },
                 "script": { "type": "string" },
                 "dry_run": { "type": "boolean", "default": false }
             }),
@@ -373,6 +381,10 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
             }
         }
         "desktop_observe" => {
+            let hwnd = args
+                .get("hwnd")
+                .and_then(|v| v.as_i64())
+                .map(|h| h as isize);
             let region = parse_rect(args.get("region"));
             let include_uia = args
                 .get("include_uia")
@@ -394,16 +406,29 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 .get("draw_grid")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let obs = api
-                .observe(
-                    region,
-                    include_uia,
-                    include_ocr,
-                    include_image,
-                    draw_som,
-                    draw_grid,
-                )
-                .map_err(|e| e.to_string())?;
+            let obs = match hwnd {
+                Some(h) => api
+                    .observe_window(
+                        h,
+                        region,
+                        include_uia,
+                        include_ocr,
+                        include_image,
+                        draw_som,
+                        draw_grid,
+                    )
+                    .map_err(|e| e.to_string())?,
+                None => api
+                    .observe(
+                        region,
+                        include_uia,
+                        include_ocr,
+                        include_image,
+                        draw_som,
+                        draw_grid,
+                    )
+                    .map_err(|e| e.to_string())?,
+            };
             let mut summary = format!(
                 "Capture rect=({},{},{},{}) uia={} ocr={} unchanged={} diff={:?}",
                 obs.capture_rect.left,
@@ -415,6 +440,9 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 obs.unchanged,
                 obs.diff_percent
             );
+            if !obs.note.is_empty() {
+                summary.push_str(&format!(" note={}", obs.note));
+            }
             for e in obs.uia_elements.iter().take(60) {
                 summary.push_str(&format!(
                     "\n[{}] {} \"{}\" px=({},{})",
@@ -766,12 +794,17 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
             if script.trim().is_empty() {
                 return Err("script must not be empty or whitespace".into());
             }
-            if app != "photoshop" {
-                return Err(format!(
-                    "unsupported app {app:?}; currently supported: \"photoshop\""
-                ));
-            }
-            let adapter = PhotoshopComAdapter::new();
+            let adapter: Box<dyn AppAdapter> = match app.as_str() {
+                "photoshop" => Box::new(PhotoshopComAdapter::new()),
+                "coreldraw" => Box::new(CorelDrawComAdapter::new()),
+                "excel" => Box::new(OfficeComAdapter::excel()),
+                "word" => Box::new(OfficeComAdapter::word()),
+                _ => {
+                    return Err(format!(
+                        "unsupported app {app:?}; supported: \"photoshop\", \"coreldraw\", \"excel\", \"word\""
+                    ));
+                }
+            };
             let script_chars = script.chars().count();
             if bool_arg(args, "dry_run", false) {
                 let preview = json!({

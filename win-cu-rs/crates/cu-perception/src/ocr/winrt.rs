@@ -1,8 +1,11 @@
 //! Native Windows 10/11 WinRT `Windows.Media.Ocr` implementation (zero model download).
 
+use std::sync::OnceLock;
+
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine as WinRtOcrApi;
 use windows::Storage::Streams::DataWriter;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 use cu_core::capture::RawFrame;
 use cu_core::geometry::Rect;
@@ -15,6 +18,28 @@ use crate::ocr::preprocess::{
 use crate::ocr::OcrEngine;
 use crate::types::{MatchSource, TextMatch};
 
+/// Keep the process-wide Windows MTA alive for the lifetime of the process so that
+/// `windows-rs`'s global WinRT `FactoryCache` (e.g. `IOcrEngineStatics`) never points
+/// into an unloaded WinRT DLL when short-lived worker/test threads exit.
+pub(crate) fn ensure_process_mta_anchored() {
+    static MTA_ANCHOR: OnceLock<()> = OnceLock::new();
+    MTA_ANCHOR.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let _ = std::thread::Builder::new()
+            .name("win-cu-mta-anchor".into())
+            .spawn(move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                let _ = tx.send(());
+                loop {
+                    std::thread::park();
+                }
+            });
+        let _ = rx.recv();
+    });
+}
+
 pub struct WinRtOcr {
     engine: WinRtOcrApi,
     enhance: bool,
@@ -26,6 +51,7 @@ unsafe impl Send for WinRtOcr {}
 
 impl WinRtOcr {
     pub fn new() -> PerceptionResult<Self> {
+        ensure_process_mta_anchored();
         let engine = WinRtOcrApi::TryCreateFromUserProfileLanguages().map_err(|e| {
             PerceptionError::OcrUnavailable(format!(
                 "WinRT OcrEngine unavailable (install Windows OCR language pack): {e}"

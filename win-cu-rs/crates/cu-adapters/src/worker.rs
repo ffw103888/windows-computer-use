@@ -619,25 +619,56 @@ struct PooledWorker {
 /// - Per-app [`WorkerCircuitBreaker`] (3 crashes / 5 min -> 10 min `DegradedCooldown`)
 pub struct ComWorkerManager {
     worker_exe: PathBuf,
-    workers: Mutex<HashMap<ComApp, PooledWorker>>,
+    workers: Arc<Mutex<HashMap<ComApp, PooledWorker>>>,
     breakers: Mutex<HashMap<ComApp, Arc<WorkerCircuitBreaker>>>,
-    idle_evict: Duration,
+    idle_evict: Arc<Mutex<Duration>>,
     cancel_grace: Duration,
 }
 
 impl ComWorkerManager {
     pub fn new(worker_exe: PathBuf) -> Self {
+        let workers: Arc<Mutex<HashMap<ComApp, PooledWorker>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let idle_evict = Arc::new(Mutex::new(DEFAULT_IDLE_EVICT));
+        // Lightweight background idle reaper (sweeps every 30s) so idle COM workers are reaped
+        // promptly after `idle_evict` even if no further COM calls arrive for hours.
+        let weak_workers = Arc::downgrade(&workers);
+        let weak_idle = Arc::downgrade(&idle_evict);
+        std::thread::Builder::new()
+            .name("win-cu-com-reaper".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(30));
+                let (Some(w_arc), Some(i_arc)) = (weak_workers.upgrade(), weak_idle.upgrade())
+                else {
+                    break;
+                };
+                let max_idle = *i_arc.lock();
+                let now = Instant::now();
+                let mut pool = w_arc.lock();
+                let stale: Vec<ComApp> = pool
+                    .iter()
+                    .filter(|(_, w)| {
+                        !w.client.is_alive() || now.duration_since(w.last_used) >= max_idle
+                    })
+                    .map(|(k, _)| *k)
+                    .collect();
+                for app in stale {
+                    pool.remove(&app);
+                }
+            })
+            .ok();
+
         Self {
             worker_exe,
-            workers: Mutex::new(HashMap::new()),
+            workers,
             breakers: Mutex::new(HashMap::new()),
-            idle_evict: DEFAULT_IDLE_EVICT,
+            idle_evict,
             cancel_grace: DEFAULT_CANCEL_GRACE,
         }
     }
 
-    pub fn with_idle_evict(mut self, idle: Duration) -> Self {
-        self.idle_evict = idle;
+    pub fn with_idle_evict(self, idle: Duration) -> Self {
+        *self.idle_evict.lock() = idle;
         self
     }
 
@@ -656,13 +687,12 @@ impl ComWorkerManager {
 
     /// Evict workers idle longer than `idle_evict` or already dead. Returns number evicted.
     pub fn evict_idle(&self) -> usize {
+        let max_idle = *self.idle_evict.lock();
         let now = Instant::now();
         let mut pool = self.workers.lock();
         let stale: Vec<ComApp> = pool
             .iter()
-            .filter(|(_, w)| {
-                !w.client.is_alive() || now.duration_since(w.last_used) >= self.idle_evict
-            })
+            .filter(|(_, w)| !w.client.is_alive() || now.duration_since(w.last_used) >= max_idle)
             .map(|(k, _)| *k)
             .collect();
         let n = stale.len();
@@ -752,6 +782,12 @@ impl ComWorkerManager {
         match &outcome {
             WorkerCallOutcome::KilledAfterStart { .. } | WorkerCallOutcome::ChannelDied { .. } => {
                 breaker.record_crash();
+                pool.remove(&app);
+            }
+            WorkerCallOutcome::AdapterFailed(msg)
+                if msg.to_ascii_lowercase().contains("unavailable") =>
+            {
+                // Never keep dead-weight worker processes pooled for uninstalled/unrunning apps.
                 pool.remove(&app);
             }
             _ => {}

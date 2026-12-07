@@ -55,6 +55,11 @@ pub enum AdapterError {
     /// (for example after a timeout). New calls are rejected to prevent duplicate execution.
     #[error("adapter busy: {0}")]
     Busy(String),
+
+    /// The application received the script and threw an in-script runtime or syntax exception
+    /// (e.g. ExtendScript `__JSX_ERROR__:...`).
+    #[error("script execution failed: {0}")]
+    ScriptFailed(String),
 }
 
 /// Common interface implemented by application-specific semantic adapters.

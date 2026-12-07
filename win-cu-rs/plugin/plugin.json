@@ -1,7 +1,7 @@
 {
   "name": "win-cu-rs",
   "displayName": "Windows Computer Use (Rust Native)",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "Zero-Python, zero-tokio native Rust Windows desktop automation & cross-app workflow OS (v3.0.0: CapabilityRouter + 11 signed AppProfiles, WAL offline ArtifactPipeline for CSV/XLSX/DOCX/PPTX/PDF/SRT/EDL, Design CanvasModel + CIEDE2000/SVG QA, Video RationalTime + RenderSupervisor, Self-Media ContentPackage + DraftOnly PublishGuard, WorkflowCheckpoint + Human Handoff, Job-Object COM Worker pool, stateless Chrome/Edge Native Messaging bridge + MV3 OOPIF extension, 3-path redacting FlightRecorder, PolicyGuard, WGC capture, and RAII InputGuard).",
   "suggestedPrompts": [
     "列出当前桌面打开的所有窗口并检查是否存在 ADMIN_UIPI_BLOCKED 提权窗口",

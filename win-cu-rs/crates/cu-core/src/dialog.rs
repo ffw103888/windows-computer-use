@@ -22,6 +22,7 @@ pub enum DialogKind {
     Font,
     Color,
     Print,
+    WinUiContentDialog,
     UnknownModal,
 }
 
@@ -46,6 +47,55 @@ pub enum PathValidationError {
 pub struct DialogBroker;
 
 impl DialogBroker {
+    /// Detect modern Windows 11 in-window WinUI 3 / XAML `ContentDialog` confirmation modals
+    /// (which render inside the owner HWND without spawning a separate `#32770` HWND).
+    /// Takes `(label, short_type)` pairs from the target window's UIA snapshot.
+    pub fn detect_in_window_content_dialog(
+        owner_hwnd: isize,
+        elements: &[(String, String)],
+    ) -> Option<DialogSession> {
+        let mut has_save = false;
+        let mut has_dont_save = false;
+        let mut has_cancel = false;
+        let mut prompt_title = String::new();
+        for (label, short_type) in elements.iter().take(25) {
+            let trimmed = label.trim();
+            let low = trimmed.to_ascii_lowercase();
+            if short_type == "Btn" {
+                if trimmed == "保存" || low == "save" {
+                    has_save = true;
+                } else if trimmed == "不保存" || low == "don't save" || low == "dont save" {
+                    has_dont_save = true;
+                } else if trimmed == "取消" || low == "cancel" {
+                    has_cancel = true;
+                }
+            } else if short_type == "Txt"
+                && prompt_title.is_empty()
+                && (trimmed.contains("保存")
+                    || trimmed.contains("未保存")
+                    || low.contains("save changes")
+                    || low.contains("want to save"))
+            {
+                prompt_title = trimmed.to_string();
+            }
+        }
+        if has_dont_save && (has_save || has_cancel) {
+            return Some(DialogSession {
+                dialog_hwnd: owner_hwnd,
+                owner_hwnd,
+                class_name: "WinUI_ContentDialog".into(),
+                title: if prompt_title.is_empty() {
+                    "Unsaved Changes ContentDialog".into()
+                } else {
+                    prompt_title
+                },
+                kind: DialogKind::WinUiContentDialog,
+                requires_overwrite_confirm: false,
+            });
+        }
+        None
+    }
+
     /// Classify a native dialog window from its Win32 class name and localized EN/ZH title.
     pub fn classify(class_name: &str, title: &str) -> DialogKind {
         let low = title.trim().to_ascii_lowercase();
@@ -226,5 +276,20 @@ mod tests {
         ));
         assert!(DialogBroker::validate_dialog_path(DialogKind::SaveFile, &existing, true).is_ok());
         let _ = std::fs::remove_file(&existing);
+    }
+
+    #[test]
+    fn detects_winui_content_dialog_save_prompt_inside_owner_hwnd() {
+        let elems = vec![
+            ("是否要保存?".into(), "Txt".into()),
+            ("保存".into(), "Btn".into()),
+            ("不保存".into(), "Btn".into()),
+            ("取消".into(), "Btn".into()),
+        ];
+        let dlg = DialogBroker::detect_in_window_content_dialog(1969146, &elems)
+            .expect("should detect WinUI 3 ContentDialog");
+        assert_eq!(dlg.kind, DialogKind::WinUiContentDialog);
+        assert_eq!(dlg.owner_hwnd, 1969146);
+        assert_eq!(dlg.title, "是否要保存?");
     }
 }

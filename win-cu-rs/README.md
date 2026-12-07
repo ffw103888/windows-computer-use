@@ -1,11 +1,11 @@
-# `win-cu-rs` v3.1.0 — Native Rust Windows Desktop & Cross-App Workflow MCP OS
+# `win-cu-rs` v3.1.1 — Native Rust Windows Desktop & Cross-App Workflow MCP OS
 
 ![win-cu-rs v3.1.0 Live Desktop Automation & Screen Recording](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.webp)
 
 > 🎬 **[Watch Live Desktop Recording (1080p MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.mp4)** · **[4-Vertical Launch Showcase (MP4)](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.0.0-showcase.mp4)** · 📖 **[Workflow & Screen Recording Guide](docs/v3.0.0-workflow-guide.md)** · 🔒 **[Frozen Schemas & UnknownEffect Spec](docs/v2.0.0-schemas-and-unknown-effect.md)**
 
 Zero-Python, zero-`tokio`, native Rust Windows automation & multi-vertical workflow engine (**Daily Office · Design · Video Editing · Self-Media Creation · Opt-In Automatic Screen Recording**) shipping two minimal release binaries:
-- **`win-cu-mcp.exe`** (`~3.44 MB`): synchronous stdio JSON-RPC 2.0 MCP server + `--com-worker` Job-Object isolated COM subprocess runner.
+- **`win-cu-mcp.exe`** (`~3.48 MB`): synchronous stdio JSON-RPC 2.0 MCP server + `--com-worker` Job-Object isolated COM subprocess runner.
 - **`win-cu-nm-shim.exe`** (`~344 KB`): stateless Chrome/Edge Native Messaging host shim (isolated from Chrome's exit Job Object so closing the browser never kills WAL/COM/HUD).
 
 ## Architecture (6 Unidirectional Crates + MV3 Browser Extension)

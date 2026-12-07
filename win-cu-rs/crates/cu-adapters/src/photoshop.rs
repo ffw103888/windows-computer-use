@@ -33,7 +33,7 @@ const LOCALE_USER_DEFAULT: u32 = 0x0400;
 const RPC_E_CHANGED_MODE: i32 = 0x80010106u32 as i32;
 const DISP_E_EXCEPTION: i32 = 0x80020009u32 as i32;
 const MAX_SCRIPT_CHARS: usize = 1_048_576;
-const DEFAULT_COM_TIMEOUT: Duration = Duration::from_secs(15);
+const DEFAULT_COM_TIMEOUT: Duration = Duration::from_secs(30);
 static TEMP_SCRIPT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn wide_null(value: &str) -> Vec<u16> {
@@ -91,10 +91,26 @@ pub fn wrap_photoshop_jsx(script: &str, history_name: &str) -> String {
     )
 }
 
+/// Detect Photoshop JSX calls that mutate document lifecycle or invoke `saveAs`, which can
+/// deadlock Photoshop's history lock if wrapped inside `activeDocument.suspendHistory(...)`.
+pub fn script_should_skip_suspend_history(script: &str) -> bool {
+    let low = script.to_ascii_lowercase();
+    low.contains(".saveas(")
+        || low.contains(".save(")
+        || low.contains("documents.add(")
+        || low.contains("documents.open(")
+        || low.contains(".close(")
+}
+
 /// Wrap a temp `.jsx` file path using ExtendScript `$.evalFile(new File(...))` so user code
 /// is never double-escaped through nested `eval(...)`, while still enforcing `DialogModes.NO`,
-/// `suspendHistory` (when a document is open), and structured `try/catch` error reporting.
-pub fn wrap_photoshop_jsx_file(script_path: &Path, history_name: &str) -> String {
+/// optional `suspendHistory` (skipped automatically for `saveAs`/doc-lifecycle scripts to avoid
+/// Photoshop history-lock deadlocks), and structured `try/catch` error reporting.
+pub fn wrap_photoshop_jsx_file_with_history(
+    script_path: &Path,
+    history_name: &str,
+    use_suspend_history: bool,
+) -> String {
     let normalized = script_path.to_string_lossy().replace('\\', "/");
     let escaped_path = normalized.replace('"', "\\\"");
     let escaped_name = history_name
@@ -102,9 +118,21 @@ pub fn wrap_photoshop_jsx_file(script_path: &Path, history_name: &str) -> String
         .replace('"', "\\\"")
         .replace('\r', "")
         .replace('\n', " ");
+    let exec_block = if use_suspend_history {
+        format!(
+            "if(app.documents.length>0){{app.activeDocument.suspendHistory(\"{escaped_name}\",\"__run()\");}}else{{__run();}}"
+        )
+    } else {
+        "__run();".to_string()
+    };
     format!(
-        "(function(){{var __prev=app.displayDialogs;app.displayDialogs=DialogModes.NO;var __res=\"\";try{{var __run=function(){{try{{var __v=$.evalFile(new File(\"{escaped_path}\"));__res=(__v===undefined||__v===null)?\"\":String(__v);}}catch(__e){{__res=\"__JSX_ERROR__:\"+String(__e)+\" (line \"+(__e.line||0)+\")\";}}}};if(app.documents.length>0){{app.activeDocument.suspendHistory(\"{escaped_name}\",\"__run()\");}}else{{__run();}}return __res;}}finally{{app.displayDialogs=__prev;}}}})();"
+        "(function(){{var __prev=app.displayDialogs;app.displayDialogs=DialogModes.NO;var __res=\"\";try{{var __run=function(){{try{{var __v=$.evalFile(new File(\"{escaped_path}\"));__res=(__v===undefined||__v===null)?\"\":String(__v);}}catch(__e){{__res=\"__JSX_ERROR__:\"+String(__e)+\" (line \"+(__e.line||0)+\")\";}}}};{exec_block}return __res;}}finally{{app.displayDialogs=__prev;}}}})();"
     )
+}
+
+/// Wrap a temp `.jsx` file path with `suspendHistory` enabled (backward-compatible helper).
+pub fn wrap_photoshop_jsx_file(script_path: &Path, history_name: &str) -> String {
+    wrap_photoshop_jsx_file_with_history(script_path, history_name, true)
 }
 
 struct TempScriptFile {
@@ -514,7 +542,8 @@ impl AppAdapter for PhotoshopComAdapter {
                     return Err(e);
                 }
             };
-            let p = wrap_photoshop_jsx_file(&tf.path, "win-cu-rs action");
+            let use_history = !script_should_skip_suspend_history(script);
+            let p = wrap_photoshop_jsx_file_with_history(&tf.path, "win-cu-rs action", use_history);
             (p, Some(tf))
         } else {
             (script.to_string(), None)
@@ -537,7 +566,14 @@ impl AppAdapter for PhotoshopComAdapter {
         }
 
         match reply_rx.recv_timeout(self.timeout) {
-            Ok(res) => res,
+            Ok(Ok(val)) => {
+                if let Some(err_detail) = val.strip_prefix("__JSX_ERROR__:") {
+                    Err(AdapterError::ScriptFailed(err_detail.trim().to_string()))
+                } else {
+                    Ok(val)
+                }
+            }
+            Ok(Err(e)) => Err(e),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // Signal message filter to stop retrying and issue CoCancelCall ONLY if this
                 // exact call_id is still active (prevents cancelling a subsequent call).
@@ -661,5 +697,28 @@ mod tests {
         assert!(!wrapped.contains("eval(\""));
         assert!(wrapped.contains("DialogModes.NO"));
         assert!(wrapped.contains("suspendHistory"));
+    }
+
+    #[test]
+    fn saveas_and_doc_lifecycle_scripts_skip_suspend_history_to_avoid_ps_deadlock() {
+        assert!(script_should_skip_suspend_history(
+            "doc.saveAs(outFile, new PNGSaveOptions(), true);"
+        ));
+        assert!(script_should_skip_suspend_history(
+            "app.documents.add(800, 600);"
+        ));
+        assert!(script_should_skip_suspend_history(
+            "app.activeDocument.close(SaveOptions.DONOTSAVECHANGES);"
+        ));
+        assert!(!script_should_skip_suspend_history(
+            "app.activeDocument.activeLayer.applyGaussianBlur(4.0);"
+        ));
+        let unwrapped = wrap_photoshop_jsx_file_with_history(
+            Path::new(r"C:\temp\save.jsx"),
+            "win-cu-rs action",
+            false,
+        );
+        assert!(unwrapped.contains("DialogModes.NO"));
+        assert!(!unwrapped.contains("suspendHistory"));
     }
 }

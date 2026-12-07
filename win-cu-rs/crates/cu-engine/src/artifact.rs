@@ -74,6 +74,82 @@ pub fn sanitize_spreadsheet_cell(cell: &str) -> String {
     cell.to_string()
 }
 
+/// Split one RFC 4180 CSV record into `(raw_unquoted_value, was_quoted)` fields without
+/// breaking commas or escaped double quotes (`""`) inside quoted cells.
+fn parse_csv_record(line: &str) -> Vec<(String, bool)> {
+    let mut fields = Vec::new();
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    loop {
+        if i < len && bytes[i] == b'"' {
+            i += 1;
+            let mut val = String::new();
+            while i < len {
+                if bytes[i] == b'"' {
+                    if i + 1 < len && bytes[i + 1] == b'"' {
+                        val.push('"');
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    let ch = line[i..].chars().next().unwrap();
+                    val.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            fields.push((val, true));
+            while i < len && bytes[i] != b',' {
+                i += 1;
+            }
+        } else {
+            let start = i;
+            while i < len && bytes[i] != b',' {
+                i += 1;
+            }
+            fields.push((line[start..i].to_string(), false));
+        }
+        if i < len && bytes[i] == b',' {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    fields
+}
+
+/// Format one CSV cell back to RFC 4180 (preserving quoting when originally quoted or needed).
+fn format_csv_field(val: &str, was_quoted: bool) -> String {
+    if was_quoted
+        || val.contains(',')
+        || val.contains('"')
+        || val.contains('\n')
+        || val.contains('\r')
+    {
+        format!("\"{}\"", val.replace('"', "\"\""))
+    } else {
+        val.to_string()
+    }
+}
+
+/// Sanitize one RFC 4180 CSV line, ensuring quoted formula payloads like `"=CMD|..."` or
+/// `"+SUM(...)"` are neutralized inside the quotes rather than bypassed by the leading `"`.
+pub fn sanitize_csv_line(line: &str, sanitize_formulas: bool) -> String {
+    if !sanitize_formulas {
+        return line.to_string();
+    }
+    parse_csv_record(line)
+        .into_iter()
+        .map(|(val, was_quoted)| {
+            let clean = sanitize_spreadsheet_cell(&val);
+            format_csv_field(&clean, was_quoted)
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn fnv1a_bytes_hex(bytes: &[u8]) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in bytes {
@@ -514,18 +590,8 @@ impl ArtifactPipeline {
             let mut writer = BufWriter::with_capacity(64 * 1024, out_file);
             for line_res in reader.lines() {
                 let line = line_res.map_err(|e| format!("read csv line: {e}"))?;
-                let fields: Vec<String> = line
-                    .split(',')
-                    .map(|cell| {
-                        if sanitize_formulas {
-                            sanitize_spreadsheet_cell(cell)
-                        } else {
-                            cell.to_string()
-                        }
-                    })
-                    .collect();
-                writeln!(writer, "{}", fields.join(","))
-                    .map_err(|e| format!("write csv line: {e}"))?;
+                let out_line = sanitize_csv_line(&line, sanitize_formulas);
+                writeln!(writer, "{out_line}").map_err(|e| format!("write csv line: {e}"))?;
                 row_count += 1;
             }
             writer.flush().map_err(|e| format!("flush csv: {e}"))
@@ -874,5 +940,15 @@ mod tests {
         assert!(kinds.contains(&SlideQaKind::ElementOverlap));
         assert!(kinds.contains(&SlideQaKind::TextOverflow));
         assert!(kinds.contains(&SlideQaKind::FontTooSmall));
+    }
+
+    #[test]
+    fn quoted_csv_formula_injection_is_sanitized_without_breaking_commas() {
+        let line = "1,\"=CMD|' /C calc'!A0\",\"+SUM(A1:A9)\",\"@HYPERLINK(\"\"http://evil\"\")\",\"Beijing, China\",=1+1";
+        let clean = sanitize_csv_line(line, true);
+        assert_eq!(
+            clean,
+            "1,\"'=CMD|' /C calc'!A0\",\"'+SUM(A1:A9)\",\"'@HYPERLINK(\"\"http://evil\"\")\",\"Beijing, China\",'=1+1"
+        );
     }
 }

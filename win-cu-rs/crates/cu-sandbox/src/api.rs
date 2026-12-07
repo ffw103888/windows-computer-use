@@ -248,6 +248,42 @@ pub trait CuaApi: Send + Sync {
         region: Option<Rect>,
         fuzzy: bool,
     ) -> SandboxResult<Vec<TextMatch>>;
+    /// Scoped per-HWND zero-image hybrid UIA + WinRT OCR search (never leaks foreground desktop text).
+    fn find_text_in_window(
+        &self,
+        _hwnd: isize,
+        query: &str,
+        region: Option<Rect>,
+        fuzzy: bool,
+    ) -> SandboxResult<Vec<TextMatch>> {
+        self.find_text(query, region, fuzzy)
+    }
+    /// Scoped per-HWND text search and click.
+    fn click_text_in_window(
+        &self,
+        hwnd: isize,
+        query: &str,
+        region: Option<Rect>,
+        fuzzy: bool,
+    ) -> SandboxResult<String> {
+        let hits = self.find_text_in_window(hwnd, query, region, fuzzy)?;
+        let m = hits.first().ok_or_else(|| {
+            crate::error::SandboxError::Api(format!("text not found in hwnd={hwnd}: {query:?}"))
+        })?;
+        let report = self.click(
+            m.screen_center.x,
+            m.screen_center.y,
+            Space::Px,
+            "left",
+            1,
+            None,
+            ActionOptions::default(),
+        )?;
+        Ok(format!(
+            "Clicked \"{}\" ({:?}) in hwnd={hwnd}: {}",
+            m.text, m.source, report.summary
+        ))
+    }
     fn find_icon(
         &self,
         template_path: &str,

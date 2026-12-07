@@ -173,6 +173,7 @@ unsafe impl Send for WinUiaScanner {}
 
 impl WinUiaScanner {
     pub fn new(config: ScanConfig) -> PerceptionResult<Self> {
+        crate::ocr::winrt::ensure_process_mta_anchored();
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)

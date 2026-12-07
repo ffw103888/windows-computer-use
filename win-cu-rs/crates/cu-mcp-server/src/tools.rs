@@ -372,7 +372,8 @@ pub fn list_tools() -> Vec<Value> {
             json!({
                 "app": { "type": "string", "enum": ["photoshop", "coreldraw", "excel", "word"] },
                 "script": { "type": "string" },
-                "dry_run": { "type": "boolean", "default": false }
+                "dry_run": { "type": "boolean", "default": false },
+                "timeout_ms": { "type": "integer", "description": "Optional wall-clock timeout in ms (500..120000; default 30000 for photoshop, 15000 for others)." }
             }),
             &["app", "script"],
         ),
@@ -410,31 +411,34 @@ pub fn list_tools() -> Vec<Value> {
                 "process_name": { "type": "string" },
                 "title_contains": { "type": "string" },
                 "key": { "type": "string" },
-                "transform": { "type": "object" },
-                "document_pt": { "type": "object" },
-                "anchors": { "type": "array" },
-                "rgb_a": { "type": "array" },
-                "rgb_b": { "type": "array" },
+                "transform": {
+                    "type": "object",
+                    "description": "CanvasTransform { screen_origin_px:{x,y}, viewport_origin_px:{x,y}, document_origin:{x,y}, zoom, rotation_rad, device_scale, generation }"
+                },
+                "document_pt": { "type": "object", "description": "PointF { x, y }" },
+                "anchors": { "type": "array", "description": "Array of { kind: 'artboard_border'|'ruler_tick'|'layer_bbox'|'plugin_node_bbox', document_pt:{x,y}, observed_screen_pt:{x,y} }" },
+                "rgb_a": { "type": "array", "description": "[r, g, b] u8 triple" },
+                "rgb_b": { "type": "array", "description": "[r, g, b] u8 triple" },
                 "svg": { "type": "string" },
-                "nodes": { "type": "array" },
+                "nodes": { "type": "array", "description": "Array of LayoutNodeBox { id, rect: { left, top, right, bottom } }" },
                 "expected_left_px": { "type": "integer" },
                 "expected_gap_px": { "type": "integer" },
-                "viewport": { "type": "object" },
-                "target_time": { "type": "object" },
-                "observed_time": { "type": "object" },
-                "fps": { "type": "object" },
-                "liveness": { "type": "object" },
+                "viewport": { "type": "object", "description": "TimelineViewport { start_time:{numerator,denominator}, end_time:{numerator,denominator}, x_start_px, x_end_px, generation }" },
+                "target_time": { "type": "object", "description": "RationalTime { numerator, denominator }" },
+                "observed_time": { "type": "object", "description": "RationalTime { numerator, denominator }" },
+                "fps": { "type": "object", "description": "RationalTime { numerator, denominator } (e.g. 30000/1001 for 29.97fps)" },
+                "liveness": { "type": "object", "description": "RenderLivenessSignals { api_heartbeat_alive, output_bytes_prev, output_bytes_now, cpu_or_gpu_active, ui_progress_changed, stalled_seconds }" },
                 "output_path": { "type": "string" },
-                "package": { "type": "object" },
-                "platform": { "type": "string" },
+                "package": { "type": "object", "description": "ContentPackage { package_id, revision, title, body_text, tags, media_hashes, cover_hash, schedule_iso }" },
+                "platform": { "type": "string", "enum": ["xiaohongshu", "douyin", "bilibili", "wechat_mp", "youtube_studio", "x", "notion"] },
                 "account_fingerprint": { "type": "string" },
-                "uploads": { "type": "array" },
-                "intended_commit": { "type": "string" },
-                "button_probe": { "type": "object" },
+                "uploads": { "type": "array", "description": "Array of UploadReceipt { media_hash, state: { state: 'ready'|'uploading'|... }, platform_asset_id }" },
+                "intended_commit": { "type": "string", "enum": ["save_draft", "schedule_publish", "publish_now", "send_message", "submit_review"] },
+                "button_probe": { "type": "object", "description": "CommitButtonProbe { visible_text, aria_role, page_url, account_fingerprint, page_generation }" },
                 "expected_generation": { "type": "integer" },
                 "approval_token": { "type": "string" },
                 "checkpoint_path": { "type": "string" },
-                "trigger": { "type": "string" },
+                "trigger": { "type": "string", "enum": ["human_mouse_moved", "human_key_pressed", "high_risk_confirmation", "unknown_effect", "consecutive_grounding_failures", "unknown_modal"] },
                 "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
                 "window_title": { "type": "string" },
                 "prefer_ddagrab": { "type": "boolean", "default": true },
@@ -459,11 +463,11 @@ pub fn list_tools() -> Vec<Value> {
                 "title": { "type": "string" },
                 "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
                 "paragraphs": { "type": "array", "items": { "type": "string" } },
-                "slides": { "type": "array", "items": { "type": "object" } },
-                "layout_specs": { "type": "array", "items": { "type": "object" } },
-                "cues": { "type": "array", "items": { "type": "object" } },
-                "events": { "type": "array", "items": { "type": "object" } },
-                "fps": { "type": "object" },
+                "slides": { "type": "array", "items": { "type": "object" }, "description": "Array of { title, bullets: [string] }" },
+                "layout_specs": { "type": "array", "items": { "type": "object" }, "description": "Optional array of SlideLayoutSpec { slide_index, width, height, boxes: [{ id, x, y, width, height }] }" },
+                "cues": { "type": "array", "items": { "type": "object" }, "description": "Array of SubtitleCue { start_ms, end_ms, text }" },
+                "events": { "type": "array", "items": { "type": "object" }, "description": "Array of EdlEvent { reel, track, src_in, src_out, rec_in, rec_out, clip_name }" },
+                "fps": { "type": "object", "description": "RationalTime { numerator, denominator }" },
                 "drop_frame": { "type": "boolean", "default": false },
                 "sanitize_formulas": { "type": "boolean", "default": true }
             }),
@@ -619,11 +623,20 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 .get("query")
                 .and_then(|v| v.as_str())
                 .ok_or("missing query")?;
+            let hwnd = args
+                .get("hwnd")
+                .and_then(|v| v.as_i64())
+                .map(|h| h as isize);
             let region = parse_rect(args.get("region"));
             let fuzzy = args.get("fuzzy").and_then(|v| v.as_bool()).unwrap_or(true);
-            let hits = api
-                .find_text(query, region, fuzzy)
-                .map_err(|e| e.to_string())?;
+            let hits = match hwnd {
+                Some(h) if h != 0 => api
+                    .find_text_in_window(h, query, region, fuzzy)
+                    .map_err(|e| e.to_string())?,
+                _ => api
+                    .find_text(query, region, fuzzy)
+                    .map_err(|e| e.to_string())?,
+            };
             if hits.is_empty() {
                 return Ok(vec![Content::text(format!("No matches for {query:?}"))]);
             }
@@ -649,11 +662,20 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 .get("query")
                 .and_then(|v| v.as_str())
                 .ok_or("missing query")?;
+            let hwnd = args
+                .get("hwnd")
+                .and_then(|v| v.as_i64())
+                .map(|h| h as isize);
             let region = parse_rect(args.get("region"));
             let fuzzy = args.get("fuzzy").and_then(|v| v.as_bool()).unwrap_or(true);
-            let res = api
-                .click_text(query, region, fuzzy)
-                .map_err(|e| e.to_string())?;
+            let res = match hwnd {
+                Some(h) if h != 0 => api
+                    .click_text_in_window(h, query, region, fuzzy)
+                    .map_err(|e| e.to_string())?,
+                _ => api
+                    .click_text(query, region, fuzzy)
+                    .map_err(|e| e.to_string())?,
+            };
             Ok(vec![Content::text(res)])
         }
         "desktop_wait_text" => {
@@ -990,10 +1012,14 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 ));
             }
 
+            let default_timeout_ms = match com_app {
+                ComApp::Photoshop => 30_000,
+                _ => 15_000,
+            };
             let timeout_ms = args
                 .get("timeout_ms")
                 .and_then(|v| v.as_u64())
-                .unwrap_or(15_000)
+                .unwrap_or(default_timeout_ms)
                 .clamp(500, 120_000);
             let use_worker =
                 !bool_arg(args, "in_process", false) && current_exe_supports_com_worker();
@@ -1228,7 +1254,21 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 }
                 "detect_dialog" => {
                     let (hwnd, _) = resolve_window_hwnd(args, api, "detect_dialog")?;
-                    let dlg = DialogBroker::detect_for_owner(hwnd);
+                    let mut dlg = DialogBroker::detect_for_owner(hwnd);
+                    if dlg.is_none() {
+                        // Fallback for modern Windows 11 WinUI 3 / XAML ContentDialogs rendered
+                        // in-process inside the owner HWND without a separate #32770 HWND.
+                        if let Ok(obs) =
+                            api.observe_window(hwnd, None, true, false, false, false, false)
+                        {
+                            let pairs: Vec<(String, String)> = obs
+                                .uia_elements
+                                .iter()
+                                .map(|e| (e.name.clone(), e.short_type.clone()))
+                                .collect();
+                            dlg = DialogBroker::detect_in_window_content_dialog(hwnd, &pairs);
+                        }
+                    }
                     let body = serde_json::to_string_pretty(&json!({
                         "owner_hwnd": hwnd,
                         "dialog": dlg

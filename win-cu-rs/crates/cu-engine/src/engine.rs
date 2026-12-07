@@ -481,6 +481,93 @@ impl DesktopEngine {
         }
         primary_monitor_rect()
     }
+
+    fn find_text_scoped(
+        &self,
+        explicit_hwnd: Option<isize>,
+        query: &str,
+        region: Option<Rect>,
+        fuzzy: bool,
+    ) -> SandboxResult<Vec<TextMatch>> {
+        let cap_rect = if let Some(r) = region {
+            r
+        } else if let Some(h) = explicit_hwnd {
+            match self.window_mgr.clean_rect(h) {
+                Ok(r) if r.is_valid() => {
+                    self.coord.lock().window_rect = Some(r);
+                    r
+                }
+                _ => self.active_capture_rect(None),
+            }
+        } else {
+            self.active_capture_rect(None)
+        };
+
+        let mut all_lines: Vec<TextMatch> = Vec::new();
+
+        // 1. UIA text pass strictly scoped to explicit_hwnd (never leaks foreground desktop text)
+        if let Some(hwnd) = explicit_hwnd {
+            if let Some(ref mut scanner) = *self.uia.lock() {
+                let res = if region.is_some() {
+                    scanner.seed_roots_in_region(hwnd, cap_rect)
+                } else {
+                    scanner.scan_window(hwnd, cap_rect)
+                };
+                if let Ok(elems) = res {
+                    for e in elems {
+                        let label = if !e.name.trim().is_empty() {
+                            e.name
+                        } else {
+                            e.help_text
+                        };
+                        if !label.trim().is_empty() {
+                            all_lines.push(TextMatch {
+                                text: label.clone(),
+                                line_text: label,
+                                screen_center: e.rect.center(),
+                                rect: e.rect,
+                                source: MatchSource::Uia,
+                                confidence: 1.0,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let uia_hits = filter_text_matches(&all_lines, query, fuzzy);
+        if !uia_hits.is_empty() {
+            return Ok(uia_hits);
+        }
+
+        // 2. WinRT OCR pass: use per-HWND capture_window when explicit_hwnd is supplied so
+        // occluded/background windows do not accidentally OCR foreground desktop pixels.
+        let frame = if let Some(hwnd) = explicit_hwnd {
+            self.capture
+                .lock()
+                .capture_window(hwnd, cap_rect)
+                .map_err(map_err)?
+        } else {
+            self.capture.lock().capture(cap_rect).map_err(map_err)?
+        };
+        if let Some(ref mut ocr) = *self.ocr.lock() {
+            if let Ok(lines) = ocr.recognize(&frame) {
+                let hits = filter_text_matches(&lines, query, fuzzy);
+                if !hits.is_empty() {
+                    return Ok(hits);
+                }
+            }
+        }
+        if let Ok(mut enhanced_ocr) = WinRtOcr::new().map(|o| o.with_enhance(true, Some(2.5))) {
+            if let Ok(lines) = enhanced_ocr.recognize(&frame) {
+                let hits = filter_text_matches(&lines, query, fuzzy);
+                if !hits.is_empty() {
+                    return Ok(hits);
+                }
+            }
+        }
+        Ok(Vec::new())
+    }
 }
 
 impl CuaApi for DesktopEngine {
@@ -697,63 +784,18 @@ impl CuaApi for DesktopEngine {
         region: Option<Rect>,
         fuzzy: bool,
     ) -> SandboxResult<Vec<TextMatch>> {
-        let cap_rect = self.active_capture_rect(region);
-        let mut all_lines: Vec<TextMatch> = Vec::new();
+        let target = *self.target_hwnd.lock();
+        self.find_text_scoped(target, query, region, fuzzy)
+    }
 
-        // 1. UIA text pass
-        if let Some(hwnd) = *self.target_hwnd.lock() {
-            if let Some(ref mut scanner) = *self.uia.lock() {
-                let res = if region.is_some() {
-                    scanner.seed_roots_in_region(hwnd, cap_rect)
-                } else {
-                    scanner.scan_window(hwnd, cap_rect)
-                };
-                if let Ok(elems) = res {
-                    for e in elems {
-                        let label = if !e.name.trim().is_empty() {
-                            e.name
-                        } else {
-                            e.help_text
-                        };
-                        if !label.trim().is_empty() {
-                            all_lines.push(TextMatch {
-                                text: label.clone(),
-                                line_text: label,
-                                screen_center: e.rect.center(),
-                                rect: e.rect,
-                                source: MatchSource::Uia,
-                                confidence: 1.0,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        let uia_hits = filter_text_matches(&all_lines, query, fuzzy);
-        if !uia_hits.is_empty() {
-            return Ok(uia_hits);
-        }
-
-        // 2. WinRT OCR pass (normal -> dark-enhanced retry)
-        let frame = self.capture.lock().capture(cap_rect).map_err(map_err)?;
-        if let Some(ref mut ocr) = *self.ocr.lock() {
-            if let Ok(lines) = ocr.recognize(&frame) {
-                let hits = filter_text_matches(&lines, query, fuzzy);
-                if !hits.is_empty() {
-                    return Ok(hits);
-                }
-            }
-        }
-        if let Ok(mut enhanced_ocr) = WinRtOcr::new().map(|o| o.with_enhance(true, Some(2.5))) {
-            if let Ok(lines) = enhanced_ocr.recognize(&frame) {
-                let hits = filter_text_matches(&lines, query, fuzzy);
-                if !hits.is_empty() {
-                    return Ok(hits);
-                }
-            }
-        }
-        Ok(Vec::new())
+    fn find_text_in_window(
+        &self,
+        hwnd: isize,
+        query: &str,
+        region: Option<Rect>,
+        fuzzy: bool,
+    ) -> SandboxResult<Vec<TextMatch>> {
+        self.find_text_scoped(Some(hwnd), query, region, fuzzy)
     }
 
     fn find_icon(

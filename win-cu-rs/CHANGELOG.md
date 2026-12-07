@@ -1,5 +1,25 @@
 # Changelog
 
+## [3.1.1] - 2026-12-08
+
+Hardening & bug-fix release addressing **8 real-machine defects** uncovered during multi-app, long-duration stress testing across Windows 11 Calculator, Paint, Settings, Adobe Photoshop 2026 (`27.10.0`), WPS/Excel/Word/CorelDRAW COM, and 100k-row Office CSV workloads.
+
+### Fixed
+
+- **P0 Memory Safety (`cu-perception/src/ocr/winrt.rs`, `uia/scanner.rs`)**: Added process-wide MTA anchor (`ensure_process_mta_anchored`) so short-lived thread exits never tear down the Windows MTA and leave `windows-rs`'s global WinRT `FactoryCache` (`IOcrEngineStatics`) pointing into an unloaded DLL (`0xc0000005 STATUS_ACCESS_VIOLATION`).
+- **P0 Security (`cu-engine/src/artifact.rs`)**: Replaced naive `split(',')` in `stream_sanitize_csv` with an RFC 4180 CSV record parser (`sanitize_csv_line`) so double-quoted formula payloads (`"=CMD|' /C calc'!A0"`, `"+SUM(...)"`, `"@HYPERLINK(...)"`) are properly neutralized inside quotes without breaking embedded commas or escaped `""`.
+- **P1 Window Scoping (`cu-sandbox`, `cu-engine`, `cu-mcp-server`)**: Wired `hwnd` into `desktop_find_text` and `desktop_click_text` via `find_text_in_window` / `click_text_in_window` using per-HWND UIA scanning and `capture_window` WGC/PrintWindow OCR so background/occluded window queries never leak foreground desktop text.
+- **P1 WinUI 3 Modifier Drag (`cu-core/src/input/`)**: Normalized generic `VK_SHIFT`/`VK_CONTROL`/`VK_MENU` to left-hand hardware VKs (`VK_LSHIFT`/`VK_LCONTROL`/`VK_LMENU`) with scan codes and refined press/release settle timing in `mouse::drag` so `Shift+Drag` constraints register reliably in WinUI 3 apps (e.g. Windows 11 Paint).
+- **P1 Photoshop 2026 COM Deadlock & Error Semantics (`cu-adapters/src/photoshop.rs`)**:
+  - Automatically bypasses `activeDocument.suspendHistory(...)` when JSX invokes `saveAs`, `save`, `documents.add`, `documents.open`, or `.close(...)`, eliminating the Photoshop 2026 `PNGSaveOptions` + `suspendHistory` history-lock deadlock.
+  - Maps ExtendScript `__JSX_ERROR__:` payloads to `Err(AdapterError::ScriptFailed(...))` so broken JSX returns `isError: true` instead of `ok: true`.
+  - Raised default Photoshop COM timeout from `15s` to `30s` and exposed `timeout_ms` on `desktop_app_script`.
+- **P1 COM Worker Pool Resource Hygiene (`cu-adapters/src/worker.rs`)**:
+  - Added a background 30s idle-reaper thread (`win-cu-com-reaper`) so idle `--com-worker` subprocesses are evicted promptly at 5 minutes even with zero subsequent COM traffic.
+  - Immediately evicts workers when a COM call returns `AdapterError::Unavailable` (never keeps dead-weight processes pooled for uninstalled/unrunning apps).
+- **P1 Windows 11 WinUI 3 Modal Detection (`cu-core/src/dialog.rs`, `cu-mcp-server`)**: Added `DialogKind::WinUiContentDialog` fallback in `desktop_operate(action="detect_dialog")` to detect in-process WinUI 3 `ContentDialog` prompts (`保存`/`不保存`/`取消`, `Save`/`Don't save`/`Cancel`) that do not spawn a separate Win32 `#32770` HWND.
+- **P2 MCP Schema Clarity (`cu-mcp-server/src/tools.rs`)**: Expanded inner field descriptions and `enum` constraints for `desktop_operate`, `desktop_artifact`, and `desktop_app_script`.
+
 ## [3.1.0] - 2026-12-07
 
 Native Opt-In Automatic Screen Recorder (`cu-core/src/recorder.rs` + `desktop_operate(action="record_start" | "record_stop" | "record_status")`) with Job-Object orphan prevention, privacy guardrails, `ddagrab` / `gdigrab` region/window/desktop support, MP4 header verification, and one-click GitHub-ready animated WebP export.

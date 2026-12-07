@@ -164,15 +164,17 @@ pub fn drag(
     guard: &InputGuard,
 ) -> CuResult<()> {
     guard.check_emergency()?;
+    move_abs(from)?;
+    std::thread::sleep(Duration::from_millis(25));
     let mut mod_holds = Vec::with_capacity(modifiers.len());
     for &vk in modifiers {
         mod_holds.push(guard.press(HeldKey::Key(vk))?);
     }
-
-    move_abs(from)?;
-    std::thread::sleep(Duration::from_millis(30));
+    if !modifiers.is_empty() {
+        std::thread::sleep(Duration::from_millis(30));
+    }
     let _btn_hold = guard.press(button.to_held_key())?;
-    // WPF/design-app drag-threshold nudge
+    // WPF/WinUI 3/design-app drag-threshold nudge
     std::thread::sleep(Duration::from_millis(50));
 
     let steps = ((duration_ms / 16).max(6)) as u32;
@@ -187,6 +189,9 @@ pub fn drag(
     }
     std::thread::sleep(Duration::from_millis(50));
     drop(_btn_hold);
+    if !modifiers.is_empty() {
+        std::thread::sleep(Duration::from_millis(25));
+    }
     while mod_holds.pop().is_some() {}
     Ok(())
 }

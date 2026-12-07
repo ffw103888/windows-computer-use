@@ -43,10 +43,22 @@ fn is_extended_vk(vk: u16) -> bool {
     )
 }
 
+fn normalize_modifier_vk(vk: u16) -> u16 {
+    // WinUI 3 / DirectInput / XAML apps inspect left-hand modifier VKs (VK_LSHIFT/VK_LCONTROL/VK_LMENU).
+    // Sending the left-hand VK with its hardware scan code sets BOTH VK_L* and generic VK_* states.
+    match vk {
+        0x10 => 0xA0, // VK_SHIFT   -> VK_LSHIFT
+        0x11 => 0xA2, // VK_CONTROL -> VK_LCONTROL
+        0x12 => 0xA4, // VK_MENU    -> VK_LMENU
+        other => other,
+    }
+}
+
 fn send_key_event(vk: u16, key_up: bool) -> CuResult<()> {
-    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
+    let hw_vk = normalize_modifier_vk(vk);
+    let scan = unsafe { MapVirtualKeyW(hw_vk as u32, MAPVK_VK_TO_VSC) as u16 };
     let mut flags = KEYBD_EVENT_FLAGS(0);
-    if is_extended_vk(vk) {
+    if is_extended_vk(hw_vk) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
     if key_up {
@@ -56,7 +68,7 @@ fn send_key_event(vk: u16, key_up: bool) -> CuResult<()> {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(vk),
+                wVk: VIRTUAL_KEY(hw_vk),
                 wScan: scan,
                 dwFlags: flags,
                 time: 0,

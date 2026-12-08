@@ -70,6 +70,28 @@ impl WinRtOcr {
         self
     }
 
+    /// Run OCR reusing the existing `OcrEngine` instance with explicit enhance/upscale settings
+    /// (avoids re-creating `OcrEngine::TryCreateFromUserProfileLanguages()` on every retry).
+    pub fn recognize_with_options(
+        &self,
+        frame: &RawFrame,
+        enhance: bool,
+        requested_scale: Option<f32>,
+    ) -> PerceptionResult<Vec<TextMatch>> {
+        if frame.width < 4 || frame.height < 4 {
+            return Ok(Vec::new());
+        }
+        let rgba = frame_to_rgba(frame);
+        let prepared = if enhance {
+            preprocess_for_ocr(&rgba)
+        } else {
+            rgba
+        };
+        let scale = compute_upscale_factor(frame.width, frame.height, requested_scale);
+        let (work, actual_scale) = upscale_rgba(&prepared, scale);
+        self.recognize_rgba(&work, frame.region, frame.width, frame.height, actual_scale)
+    }
+
     fn recognize_rgba(
         &self,
         rgba: &image::RgbaImage,
@@ -78,25 +100,45 @@ impl WinRtOcr {
         src_h: u32,
         scale: f32,
     ) -> PerceptionResult<Vec<TextMatch>> {
+        struct BitmapGuard(SoftwareBitmap);
+        impl Drop for BitmapGuard {
+            fn drop(&mut self) {
+                let _ = self.0.Close();
+            }
+        }
+        struct WriterGuard(DataWriter);
+        impl Drop for WriterGuard {
+            fn drop(&mut self) {
+                let _ = self.0.Close();
+            }
+        }
+
         let w = rgba.width() as i32;
         let h = rgba.height() as i32;
-        let writer = DataWriter::new().map_err(|e| PerceptionError::OcrFailed(e.to_string()))?;
+        let writer =
+            WriterGuard(DataWriter::new().map_err(|e| PerceptionError::OcrFailed(e.to_string()))?);
         writer
+            .0
             .WriteBytes(rgba.as_raw())
             .map_err(|e| PerceptionError::OcrFailed(e.to_string()))?;
         let ibuf = writer
+            .0
             .DetachBuffer()
             .map_err(|e| PerceptionError::OcrFailed(e.to_string()))?;
+        drop(writer);
 
-        let sb = SoftwareBitmap::CreateCopyFromBuffer(&ibuf, BitmapPixelFormat::Rgba8, w, h)
-            .map_err(|e| PerceptionError::OcrFailed(e.to_string()))?;
+        let sb = BitmapGuard(
+            SoftwareBitmap::CreateCopyFromBuffer(&ibuf, BitmapPixelFormat::Rgba8, w, h)
+                .map_err(|e| PerceptionError::OcrFailed(e.to_string()))?,
+        );
 
         let result = self
             .engine
-            .RecognizeAsync(&sb)
+            .RecognizeAsync(&sb.0)
             .map_err(|e| PerceptionError::OcrFailed(e.to_string()))?
             .get()
             .map_err(|e| PerceptionError::OcrFailed(e.to_string()))?;
+        drop(sb);
 
         let px_per_img_x = origin_rect.width() as f32 / (src_w.max(1) as f32);
         let px_per_img_y = origin_rect.height() as f32 / (src_h.max(1) as f32);
@@ -162,17 +204,38 @@ impl OcrEngine for WinRtOcr {
     }
 
     fn recognize(&mut self, frame: &RawFrame) -> PerceptionResult<Vec<TextMatch>> {
-        if frame.width < 4 || frame.height < 4 {
-            return Ok(Vec::new());
-        }
-        let rgba = frame_to_rgba(frame);
-        let prepared = if self.enhance {
-            preprocess_for_ocr(&rgba)
-        } else {
-            rgba
+        self.recognize_with_options(frame, self.enhance, self.requested_scale)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn winrt_ocr_30_iters_bounded_handles_with_explicit_close() {
+        let ocr = match WinRtOcr::new() {
+            Ok(o) => o,
+            Err(_) => return,
         };
-        let scale = compute_upscale_factor(frame.width, frame.height, self.requested_scale);
-        let (work, actual_scale) = upscale_rgba(&prepared, scale);
-        self.recognize_rgba(&work, frame.region, frame.width, frame.height, actual_scale)
+        let frame = RawFrame {
+            width: 160,
+            height: 80,
+            stride: 160 * 4,
+            data: vec![240u8; 160 * 80 * 4],
+            region: Rect::new(0, 0, 160, 80),
+        };
+        let _ = ocr.recognize_with_options(&frame, false, None);
+        let h_before = cu_core::fault_inject::current_process_handle_count().unwrap_or(0);
+        for _ in 0..30 {
+            let _ = ocr.recognize_with_options(&frame, false, None);
+            let _ = ocr.recognize_with_options(&frame, true, Some(2.0));
+        }
+        let h_after = cu_core::fault_inject::current_process_handle_count().unwrap_or(0);
+        let delta = h_after as i64 - h_before as i64;
+        assert!(
+            delta <= 24,
+            "WinRT OCR 60-pass handle growth exceeded bound: {h_before} -> {h_after} (delta={delta})"
+        );
     }
 }

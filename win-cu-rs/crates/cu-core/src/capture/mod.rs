@@ -37,6 +37,19 @@ impl RawFrame {
         let r = self.data[offset + 2];
         Some((r, g, b))
     }
+
+    /// Returns `true` if every sampled pixel in the frame is pure black `(R=0, G=0, B=0)`,
+    /// indicating a hardware GPU/HDR surface that `PrintWindow` could not read back.
+    pub fn is_all_black(&self) -> bool {
+        if self.data.len() < 4 {
+            return true;
+        }
+        let step = ((self.data.len() / 4) / 512).max(1);
+        self.data
+            .chunks_exact(4)
+            .step_by(step)
+            .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
+    }
 }
 
 /// Unified screen capture backend interface.
@@ -106,22 +119,34 @@ impl CaptureChain {
             .unwrap_or("none")
     }
 
-    /// Capture an individual window (`hwnd`) using the optimal per-HWND priority order:
-    /// 1. `Windows.Graphics.Capture` (`capture_window_wgc`) — handles occluded/GPU/HDR windows.
-    /// 2. `PrintWindow(PW_RENDERFULLCONTENT)` (`capture_window_print`) — hung-window guarded GDI fallback.
+    /// Capture an individual window (`hwnd`) using the zero-leak optimal per-HWND priority order:
+    /// 1. `PrintWindow(PW_RENDERFULLCONTENT)` (`capture_window_print`) — ~5ms, strictly 0 OS handle
+    ///    leak, handles occluded & DWM-composited windows; automatically rejects pure-black GPU surfaces.
+    /// 2. `Windows.Graphics.Capture` (`capture_window_wgc`) with process-wide cached D3D11/WinRT
+    ///    device + reused frame pool — handles pure-GPU/HDR surfaces that `PrintWindow` renders black.
     /// 3. Desktop `CaptureChain` (`DXGI` -> `GDI BitBlt`) at `region`.
     pub fn capture_window(&mut self, hwnd: isize, region: Rect) -> CuResult<RawFrame> {
         if hwnd != 0 {
+            match gdi::capture_window_print(hwnd, region) {
+                Ok(frame) if !frame.is_all_black() => return Ok(frame),
+                Ok(_) => {
+                    tracing::debug!(
+                        hwnd,
+                        "PrintWindow returned pure-black frame; falling back to WGC"
+                    );
+                }
+                Err(e) => {
+                    tracing::debug!(hwnd, error = %e, "PrintWindow capture failed; trying WGC");
+                }
+            }
             match wgc::capture_window_wgc(hwnd, region) {
                 Ok(frame) => return Ok(frame),
                 Err(e) => {
-                    tracing::debug!(hwnd, error = %e, "WGC window capture unavailable; trying PrintWindow");
-                }
-            }
-            match gdi::capture_window_print(hwnd, region) {
-                Ok(frame) => return Ok(frame),
-                Err(e) => {
-                    tracing::debug!(hwnd, error = %e, "PrintWindow capture failed; falling back to desktop CaptureChain");
+                    tracing::debug!(
+                        hwnd,
+                        error = %e,
+                        "WGC window capture unavailable; falling back to desktop CaptureChain"
+                    );
                 }
             }
         }

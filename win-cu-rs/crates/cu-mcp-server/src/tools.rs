@@ -1464,13 +1464,33 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                         .and_then(|v| v.as_u64())
                         .unwrap_or(probe.page_generation);
                     let token = args.get("approval_token").and_then(|v| v.as_str());
-                    let check = guard_publish_commit(
-                        intended,
-                        &probe,
-                        expected_account,
-                        expected_gen,
-                        token,
-                    );
+                    let uploads_check: Result<(), String> = match args.get("uploads") {
+                        Some(v) => {
+                            let receipts: Vec<UploadReceipt> = serde_json::from_value(v.clone())
+                                .map_err(|e| format!("invalid uploads: {e}"))?;
+                            let mut err_out = Ok(());
+                            for r in &receipts {
+                                if r.state != cu_engine::content::UploadState::Ready {
+                                    err_out = Err(format!(
+                                        "UPLOAD_NOT_READY: media {} is in state {:?}; wait for UploadState::Ready before {:?}",
+                                        r.media_hash, r.state, intended
+                                    ));
+                                    break;
+                                }
+                            }
+                            err_out
+                        }
+                        None => Ok(()),
+                    };
+                    let check = uploads_check.and_then(|_| {
+                        guard_publish_commit(
+                            intended,
+                            &probe,
+                            expected_account,
+                            expected_gen,
+                            token,
+                        )
+                    });
                     let body = serde_json::to_string_pretty(&json!({
                         "allowed": check.is_ok(),
                         "block_reason": check.err()

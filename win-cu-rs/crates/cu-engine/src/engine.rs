@@ -583,15 +583,15 @@ impl DesktopEngine {
             self.capture.lock().capture(cap_rect).map_err(map_err)?
         };
         if let Some(ref mut ocr) = *self.ocr.lock() {
-            if let Ok(lines) = ocr.recognize(&frame) {
+            if let Ok(lines) = ocr.recognize_with_options(&frame, false, None) {
                 let hits = filter_text_matches(&lines, query, fuzzy);
                 if !hits.is_empty() {
                     return Ok(hits);
                 }
             }
-        }
-        if let Ok(mut enhanced_ocr) = WinRtOcr::new().map(|o| o.with_enhance(true, Some(2.5))) {
-            if let Ok(lines) = enhanced_ocr.recognize(&frame) {
+            // Reuse the existing cached WinRT OcrEngine for dark/upscaled retry instead of
+            // allocating a fresh OcrEngine per miss.
+            if let Ok(lines) = ocr.recognize_with_options(&frame, true, Some(2.5)) {
                 let hits = filter_text_matches(&lines, query, fuzzy);
                 if !hits.is_empty() {
                     return Ok(hits);

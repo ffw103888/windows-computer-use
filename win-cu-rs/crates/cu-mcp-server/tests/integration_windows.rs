@@ -797,3 +797,38 @@ fn v310_automatic_screen_recording_mcp_start_status_stop_roundtrip() {
     assert!(rep["webp_bytes"].as_u64().unwrap() > 500);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v313_publish_guard_blocks_save_draft_when_media_still_uploading() {
+    let ctx = make_context(1_000);
+    let res = call_tool(
+        &ctx,
+        313,
+        "desktop_operate",
+        json!({
+            "action": "publish_guard",
+            "intended_commit": "save_draft",
+            "account_fingerprint": "acct_creator_01",
+            "expected_generation": 3,
+            "button_probe": {
+                "visible_text": "存草稿",
+                "aria_role": "button",
+                "page_url": "https://creator.xiaohongshu.com/publish",
+                "account_fingerprint": "acct_creator_01",
+                "page_generation": 3
+            },
+            "uploads": [{
+                "media_hash": "sha256_video_01",
+                "state": { "state": "uploading", "bytes_sent": 4096 },
+                "platform_asset_id": null
+            }]
+        }),
+    );
+    assert_eq!(res["result"]["isError"], false);
+    let body: Value = serde_json::from_str(first_text(&res)).unwrap();
+    assert_eq!(body["allowed"], false);
+    assert!(body["block_reason"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("UPLOAD_NOT_READY"));
+}

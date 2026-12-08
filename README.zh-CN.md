@@ -11,10 +11,10 @@
 > **轻量、精准、不爆上下文的 Windows 原生桌面自动化 MCP 引擎**  
 > 默认零开销纯粹控电脑；需要录教程 / 出操作手册时，按需一键开启拟人录屏、标注截图、配音与 Word SOP 导出。
 
-[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.1.2-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.2)
+[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.1.3-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.3)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](win-cu-rs/README.md)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP%20(20%20Tools)-10B981)](win-cu-rs/README.md)
-[![Tests](https://img.shields.io/badge/Rust%20Tests-120%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/Rust%20Tests-123%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)
 [![Zero Leak](https://img.shields.io/badge/1k%20WAL%20Soak-0%20Handle%20Growth-0EA5E9)](win-cu-rs/docs/v2.0.0-schemas-and-unknown-effect.md)
 [![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 

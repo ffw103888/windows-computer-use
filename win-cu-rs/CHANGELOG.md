@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.1.3] - 2026-12-08
+
+Critical P1 handle-leak fix & alignment release addressing the independent 1,216-call multi-app A/B audit of `v3.1.2`:
+
+### Fixed
+
+- **P1 Per-HWND Handle Leak Eliminated (`cu-core/src/capture/`, `cu-perception/src/ocr/winrt.rs`, `cu-engine/src/engine.rs`)**:
+  - Updated `CaptureChain::capture_window` to prefer zero-leak `PrintWindow(PW_RENDERFULLCONTENT)` (~5ms, strictly 0 OS handle growth) with automatic pure-black-frame detection (`RawFrame::is_all_black`) falling back to WGC for hardware GPU/HDR surfaces.
+  - Replaced per-call `D3D11CreateDevice` + `CreateDirect3D11DeviceFromDXGIDevice` + `Direct3D11CaptureFramePool::CreateFreeThreaded` inside `capture_window_wgc` with a process-wide cached `WgcSharedDevice` + reused `Direct3D11CaptureFramePool` (`Recreate` only on window resize), eliminating the `~8.3 handles/call` WDDM/DXGI/WGC handle leak discovered in A/B scoped `find_text(hwnd)` stress testing.
+  - Added RAII `FrameCloser` calling explicit `IClosable::Close()` on both `Direct3D11CaptureFrame` and `IDirect3DSurface`, plus `d3d_context.ClearState()` + `d3d_context.Flush()` before tearing down WGC `GraphicsCaptureSession` and `Direct3D11CaptureFramePool`.
+  - Added explicit `IClosable::Close()` RAII guards on WinRT `SoftwareBitmap` and `DataWriter` in `WinRtOcr::recognize_rgba`, and reused the cached `OcrEngine` via `recognize_with_options` instead of constructing a fresh `WinRtOcr::new()` on every OCR retry.
+  - Added automated 30-iteration handle-leak regression tests for both WGC `Direct3D11CaptureFramePool` and 60-pass `WinRtOcr`.
+- **Self-Media `publish_guard` Uploads-Ready Alignment (`cu-mcp-server/src/tools.rs`)**: When `uploads` receipts are supplied to `desktop_operate(action="publish_guard")`, non-`Ready` media (`Uploading`/`ServerProcessing`/`Failed`) now consistently block `SaveDraft` with `UPLOAD_NOT_READY`, matching `content_draft` and CHANGELOG semantics.
+
 ## [3.1.2] - 2026-12-08
 
 Polish release implementing all 4 engineering recommendations from the independent 1,650-call real-machine audit of `v3.1.1`:

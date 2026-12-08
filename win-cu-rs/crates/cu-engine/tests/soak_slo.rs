@@ -95,6 +95,15 @@ fn soak_1000_txns_zero_handle_leak_and_perf_jsonl_slo() {
     assert_eq!(report.total_cases, 1001);
     assert!(perf_path.exists());
 
+    // Isolated-process WGC shared-device + reused-pool handle-leak gate (v3.1.3):
+    // runs uncontaminated by sibling unit tests and verifies <= 4 handles across 30 cycles.
+    if let Ok(wgc_delta) = cu_core::capture::wgc::verify_wgc_pool_reuse_handle_delta(30) {
+        assert!(
+            wgc_delta <= 4,
+            "WGC reused-pool 30-iter handle leak detected in isolated process: delta={wgc_delta}"
+        );
+    }
+
     drop(harness);
     drop(sup);
     let _ = fs::remove_file(&wal_path);

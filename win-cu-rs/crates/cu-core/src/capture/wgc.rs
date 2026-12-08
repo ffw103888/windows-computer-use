@@ -65,13 +65,19 @@ fn ensure_wgc_mta_anchored() {
 
 /// Process-wide cached D3D11 + WinRT `IDirect3DDevice` reused across all per-HWND WGC captures.
 /// Creating a fresh `D3D11CreateDevice` + `CreateDirect3D11DeviceFromDXGIDevice` per call leaked
-/// ~8 kernel/DXGI handles per capture on WDDM GPU drivers (`v3.1.2` A/B audit finding).
+/// ~6 kernel/DXGI handles per capture on WDDM GPU drivers (`v3.1.2` A/B audit finding).
+///
+/// The `Direct3D11CaptureFramePool` is deliberately *not* cached: a pool that already handed out a
+/// capture session refuses a second `CreateCaptureSession` (E_UNEXPECTED / 0x8000FFFF), so it is
+/// created per capture and closed explicitly by [`PoolCloser`] on the way out.
+///
+/// `item_cache` holds the `GraphicsCaptureItem` of the last captured HWND: `CreateForWindow`
+/// retains one DWM handle per call, while the item itself is a reusable description of a window.
 struct WgcSharedDevice {
     d3d_device: ID3D11Device,
     d3d_context: ID3D11DeviceContext,
     winrt_device: IDirect3DDevice,
-    pool: Direct3D11CaptureFramePool,
-    pool_size: windows::Graphics::SizeInt32,
+    item_cache: Option<(isize, GraphicsCaptureItem)>,
 }
 
 // Safety: access is strictly serialized via `WGC_SHARED_DEVICE` mutex on MTA.
@@ -79,7 +85,6 @@ unsafe impl Send for WgcSharedDevice {}
 
 impl Drop for WgcSharedDevice {
     fn drop(&mut self) {
-        let _ = self.pool.Close();
         unsafe {
             self.d3d_context.ClearState();
             self.d3d_context.Flush();
@@ -91,9 +96,7 @@ impl Drop for WgcSharedDevice {
 static WGC_SHARED_DEVICE: parking_lot::Mutex<Option<WgcSharedDevice>> =
     parking_lot::Mutex::new(None);
 
-fn create_wgc_shared_device(
-    initial_size: windows::Graphics::SizeInt32,
-) -> CuResult<WgcSharedDevice> {
+fn create_wgc_shared_device() -> CuResult<WgcSharedDevice> {
     let mut d3d_device: Option<ID3D11Device> = None;
     let mut d3d_context: Option<ID3D11DeviceContext> = None;
     let feature_levels = [
@@ -132,25 +135,23 @@ fn create_wgc_shared_device(
         .cast()
         .map_err(|e| CuError::Capture(format!("WGC cast IDirect3DDevice failed: {e}")))?;
 
-    let init_sz = windows::Graphics::SizeInt32 {
-        Width: initial_size.Width.max(64),
-        Height: initial_size.Height.max(64),
-    };
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-        &winrt_device,
-        DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        1,
-        init_sz,
-    )
-    .map_err(|e| CuError::Capture(format!("WGC CreateFreeThreaded failed: {e}")))?;
-
     Ok(WgcSharedDevice {
         d3d_device,
         d3d_context,
         winrt_device,
-        pool,
-        pool_size: init_sz,
+        item_cache: None,
     })
+}
+
+/// Closes a per-capture frame pool. `CreateFreeThreaded` allocates DWM/DispatcherQueue resources
+/// (~2.4 handles/call when left unclosed), so every capture must release its pool explicitly.
+struct PoolCloser(Option<Direct3D11CaptureFramePool>);
+impl Drop for PoolCloser {
+    fn drop(&mut self) {
+        if let Some(pool) = self.0.take() {
+            let _ = pool.Close();
+        }
+    }
 }
 
 struct FrameCloser {
@@ -203,9 +204,9 @@ struct SessionCloser {
 }
 impl Drop for SessionCloser {
     fn drop(&mut self) {
-        // Strict teardown order: revoke FrameArrived token -> Close per-capture session.
-        // Keep the shared `Direct3D11CaptureFramePool` open for reuse via `Recreate(...)` so
-        // `CreateFreeThreaded` never leaks DispatcherQueue / DWM pool handles across captures.
+        // Strict teardown order: revoke FrameArrived token -> Close the per-capture session.
+        // The pool itself is released by `PoolCloser` afterwards, and the D3D context is flushed
+        // last, so the session/pool handles are handed back before `capture_window_wgc` returns.
         if let (Some(pool), Some(token)) = (self.pool.as_ref(), self.event_token.take()) {
             let _ = pool.RemoveFrameArrived(token);
         }
@@ -224,6 +225,24 @@ pub fn is_wgc_supported() -> bool {
 /// without requiring `tokio` or a `DispatcherQueue`, then crop cleanly to `region`
 /// (typically `DWMWA_EXTENDED_FRAME_BOUNDS`).
 pub fn capture_window_wgc(hwnd: isize, region: Rect) -> CuResult<RawFrame> {
+    let cached = {
+        let slot = WGC_SHARED_DEVICE.lock();
+        slot.as_ref()
+            .and_then(|d| d.item_cache.as_ref().map(|(h, _)| *h))
+            == Some(hwnd)
+    };
+    let res = capture_window_wgc_impl(hwnd, region);
+    if res.is_err() && cached {
+        // The cached item is only valid while the window it describes lives. If a capture on a
+        // cached item fails (recycled HWND, window recreated), drop it so the next call rebuilds.
+        if let Some(dev) = WGC_SHARED_DEVICE.lock().as_mut() {
+            dev.item_cache = None;
+        }
+    }
+    res
+}
+
+fn capture_window_wgc_impl(hwnd: isize, region: Rect) -> CuResult<RawFrame> {
     init_dpi_awareness()?;
     let h = HWND(hwnd as *mut c_void);
     if hwnd == 0 || !unsafe { IsWindow(h).as_bool() } {
@@ -255,11 +274,35 @@ pub fn capture_window_wgc(hwnd: isize, region: Rect) -> CuResult<RawFrame> {
         )));
     }
 
-    // 1. Create GraphicsCaptureItem for HWND via IGraphicsCaptureItemInterop.
-    let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
-        .map_err(|e| CuError::Capture(format!("WGC IGraphicsCaptureItemInterop failed: {e}")))?;
-    let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(h) }
-        .map_err(|e| CuError::Capture(format!("WGC CreateForWindow({hwnd}) failed: {e}")))?;
+    // 1. Reuse the process-wide D3D11 + WinRT IDirect3DDevice, and one cached
+    //    `GraphicsCaptureItem` per HWND: `CreateForWindow` retains ~1 DWM handle per call even when
+    //    the item is dropped immediately (measured in the live stage probe), so items are cached
+    //    for the window they describe instead of being rebuilt every capture.
+    let mut dev_slot = WGC_SHARED_DEVICE.lock();
+    let needs_init = match dev_slot.as_ref() {
+        Some(dev) => unsafe { dev.d3d_device.GetDeviceRemovedReason() }.is_err(),
+        None => true,
+    };
+    if needs_init {
+        *dev_slot = Some(create_wgc_shared_device()?);
+    }
+    let shared = dev_slot.as_mut().unwrap();
+    let item: GraphicsCaptureItem = match shared.item_cache.as_ref() {
+        Some((cached_hwnd, cached)) if *cached_hwnd == hwnd => cached.clone(),
+        _ => {
+            let interop =
+                windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+                    .map_err(|e| {
+                        CuError::Capture(format!("WGC IGraphicsCaptureItemInterop failed: {e}"))
+                    })?;
+            let fresh: GraphicsCaptureItem =
+                unsafe { interop.CreateForWindow(h) }.map_err(|e| {
+                    CuError::Capture(format!("WGC CreateForWindow({hwnd}) failed: {e}"))
+                })?;
+            shared.item_cache = Some((hwnd, fresh.clone()));
+            fresh
+        }
+    };
     let size = item
         .Size()
         .map_err(|e| CuError::Capture(format!("WGC item.Size() failed: {e}")))?;
@@ -270,35 +313,19 @@ pub fn capture_window_wgc(hwnd: isize, region: Rect) -> CuResult<RawFrame> {
         )));
     }
 
-    // 2. Reuse process-wide cached D3D11 + WinRT IDirect3DDevice + Direct3D11CaptureFramePool.
-    let mut dev_slot = WGC_SHARED_DEVICE.lock();
-    let needs_init = match dev_slot.as_ref() {
-        Some(dev) => unsafe { dev.d3d_device.GetDeviceRemovedReason() }.is_err(),
-        None => true,
-    };
-    if needs_init {
-        *dev_slot = Some(create_wgc_shared_device(size)?);
-    }
-    let shared = dev_slot.as_mut().unwrap();
-    if shared.pool_size != size {
-        shared
-            .pool
-            .Recreate(
-                &shared.winrt_device,
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                1,
-                size,
-            )
-            .map_err(|e| CuError::Capture(format!("WGC pool.Recreate failed: {e}")))?;
-        shared.pool_size = size;
-    }
-    // Drain any stale buffered frame left in the reused pool before starting capture.
-    while let Ok(stale) = shared.pool.TryGetNextFrame() {
-        let _ = stale.Close();
-    }
+    // 2. One pool per capture: a pool that already handed out a session refuses a second
+    // `CreateCaptureSession` (E_UNEXPECTED / 0x8000FFFF). `PoolCloser` releases the pool's
+    // DWM/DispatcherQueue resources when this capture returns.
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+        &shared.winrt_device,
+        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+        1,
+        size,
+    )
+    .map_err(|e| CuError::Capture(format!("WGC CreateFreeThreaded failed: {e}")))?;
+    let _pool_guard = PoolCloser(Some(pool.clone()));
     let d3d_device = &shared.d3d_device;
     let d3d_context = &shared.d3d_context;
-    let pool = &shared.pool;
 
     let ready = Arc::new((Mutex::new(false), Condvar::new()));
     let ready_cb = Arc::clone(&ready);
@@ -434,13 +461,24 @@ pub fn capture_window_wgc(hwnd: isize, region: Rect) -> CuResult<RawFrame> {
         let (cropped, actual_rect) = crop_bgra_region(&full_data, tex_rect, region)?;
         let out_w = actual_rect.width() as u32;
         let out_h = actual_rect.height() as u32;
-        Ok(RawFrame {
+        let out = RawFrame {
             width: out_w,
             height: out_h,
             stride: out_w * 4,
             data: cropped,
             region: actual_rect,
-        })
+        };
+
+        // Strict teardown order: frame/surface -> capture session -> frame pool -> D3D flush.
+        // The trailing `Flush` matters: D3D11 defers destruction of the resources a closed pool
+        // still references, and only the flush hands those kernel handles back. Flushing before
+        // the pool is closed (as the pre-`v3.1.4` code did) leaves ~1 handle per capture behind.
+        drop(_frame_closer);
+        drop(_closer);
+        drop(_pool_guard);
+        d3d_context.ClearState();
+        d3d_context.Flush();
+        Ok(out)
     }
 }
 
@@ -470,43 +508,226 @@ impl CaptureBackend for WgcBackend {
     }
 }
 
-/// Verify in an isolated-process soak test that reusing `WgcSharedDevice` + `Direct3D11CaptureFramePool`
-/// across `iters` steady-size cycles produces bounded/zero OS handle growth (unlike per-call
-/// `D3D11CreateDevice` + `CreateFreeThreaded` which leaked ~8.3 handles/call).
-pub fn verify_wgc_pool_reuse_handle_delta(iters: usize) -> CuResult<i64> {
+/// Privacy-safe, self-owned blank Win32 window created exclusively for the live WGC handle gate.
+/// Never captures or inspects any user desktop window (e.g. IM/browser/password manager), never
+/// steals keyboard focus (`SW_SHOWNOACTIVATE`), and destroys itself deterministically on `Drop`.
+struct TempWgcGateWindow {
+    hwnd: isize,
+    region: Rect,
+    stop_tx: Option<std::sync::mpsc::Sender<()>>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TempWgcGateWindow {
+    fn spawn() -> CuResult<Self> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+        use windows::Win32::Graphics::Dwm::DwmFlush;
+        use windows::Win32::Graphics::Gdi::{
+            BeginPaint, EndPaint, FillRect, GetSysColorBrush, UpdateWindow, COLOR_WINDOW,
+            PAINTSTRUCT,
+        };
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
+            RegisterClassW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE,
+            SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WM_PAINT, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+            WS_VISIBLE,
+        };
+
+        unsafe extern "system" fn gate_wnd_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            if msg == WM_PAINT {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                if !hdc.is_invalid() {
+                    let brush = GetSysColorBrush(COLOR_WINDOW);
+                    let _ = FillRect(hdc, &ps.rcPaint, brush);
+                    let _ = EndPaint(hwnd, &ps);
+                    return LRESULT(0);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<CuResult<(isize, Rect)>>(1);
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+
+        let join = std::thread::Builder::new()
+            .name("win-cu-wgc-gate-win".into())
+            .spawn(move || {
+                let class_name = format!(
+                    "WinCuWgcGate_{}_{}\0",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0)
+                );
+                let class_w: Vec<u16> = class_name.encode_utf16().collect();
+                let title_w: Vec<u16> = "win-cu-rs WGC Gate\0".encode_utf16().collect();
+                let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+                let wc = WNDCLASSW {
+                    style: CS_HREDRAW | CS_VREDRAW,
+                    lpfnWndProc: Some(gate_wnd_proc),
+                    hInstance: hinst.into(),
+                    hbrBackground: unsafe { GetSysColorBrush(COLOR_WINDOW) },
+                    lpszClassName: PCWSTR::from_raw(class_w.as_ptr()),
+                    ..Default::default()
+                };
+                unsafe {
+                    let _ = RegisterClassW(&wc);
+                }
+                let hwnd = unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        PCWSTR::from_raw(class_w.as_ptr()),
+                        PCWSTR::from_raw(title_w.as_ptr()),
+                        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                        80,
+                        80,
+                        360,
+                        260,
+                        HWND::default(),
+                        None,
+                        hinst,
+                        None,
+                    )
+                };
+                let hwnd = match hwnd {
+                    Ok(h) if !h.is_invalid() => h,
+                    Ok(_) => {
+                        let _ = ready_tx.send(Err(win32_err("CreateWindowExW(WGC gate)")));
+                        return;
+                    }
+                    Err(_) => {
+                        let _ = ready_tx.send(Err(win32_err("CreateWindowExW(WGC gate)")));
+                        return;
+                    }
+                };
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    let _ = UpdateWindow(hwnd);
+                }
+                // Pump initial paint/DWM messages so DWM allocates a live redirect surface.
+                let mut msg = MSG::default();
+                for _ in 0..12 {
+                    unsafe {
+                        while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                        let _ = DwmFlush();
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+
+                let mut wr = RECT::default();
+                let rect = if unsafe { GetWindowRect(hwnd, &mut wr) }.is_ok() {
+                    Rect::new(wr.left, wr.top, wr.right, wr.bottom)
+                } else {
+                    Rect::new(80, 80, 440, 340)
+                };
+                let _ = ready_tx.send(Ok((hwnd.0 as isize, rect)));
+
+                while stop_rx.try_recv().is_err() {
+                    unsafe {
+                        while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+            })
+            .map_err(|e| {
+                CuError::Capture(format!("failed to spawn WGC gate window thread: {e}"))
+            })?;
+
+        let (hwnd, region) = ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| CuError::Capture("timed out waiting for WGC gate window".into()))??;
+
+        Ok(Self {
+            hwnd,
+            region,
+            stop_tx: Some(stop_tx),
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for TempWgcGateWindow {
+    fn drop(&mut self) {
+        // Evict cached GraphicsCaptureItem for our ephemeral HWND before destroying it.
+        if let Some(dev) = WGC_SHARED_DEVICE.lock().as_mut() {
+            if dev.item_cache.as_ref().map(|(h, _)| *h) == Some(self.hwnd) {
+                dev.item_cache = None;
+            }
+        }
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+/// Live per-capture handle-leak gate: spawns a privacy-safe, self-owned blank Win32 window and
+/// performs `iters` full `CreateForWindow` + capture-session + `FrameArrived` + frame-close
+/// cycles against it (never touching or capturing any user application window).
+///
+/// Exercises the complete per-call teardown path (including 2nd+ capture on the shared device so
+/// `E_UNEXPECTED (0x8000FFFF)` and pool/D3D flush handle leaks are caught immediately). An `Err`
+/// here is a real gate failure, never a silent skip: callers must fail the test.
+pub fn verify_wgc_capture_handle_delta(iters: usize) -> CuResult<i64> {
     ensure_wgc_mta_anchored();
-    let _com = ComMtaGuard::enter()?;
-    let sz1 = windows::Graphics::SizeInt32 {
-        Width: 320,
-        Height: 240,
-    };
-    let mut dev_slot = WGC_SHARED_DEVICE.lock();
-    if dev_slot.is_none() {
-        *dev_slot = Some(create_wgc_shared_device(sz1)?);
-    }
-    let dev = dev_slot.as_mut().unwrap();
-    if dev.pool_size != sz1 {
-        dev.pool
-            .Recreate(
-                &dev.winrt_device,
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                1,
-                sz1,
-            )
-            .map_err(|e| CuError::Capture(format!("WGC pool.Recreate failed: {e}")))?;
-        dev.pool_size = sz1;
-    }
-    let h_before = crate::fault_inject::current_process_handle_count().unwrap_or(0) as i64;
-    for _ in 0..iters {
-        while let Ok(stale) = dev.pool.TryGetNextFrame() {
-            let _ = stale.Close();
+    let gate_win = TempWgcGateWindow::spawn()?;
+    let hwnd = gate_win.hwnd;
+    let region = gate_win.region;
+
+    // One throwaway capture: first call pays one-time D3D device + cached GraphicsCaptureItem setup.
+    capture_window_wgc(hwnd, region).map_err(|e| {
+        CuError::Capture(format!(
+            "live WGC gate warmup capture on self-owned hwnd {hwnd} failed: {e}"
+        ))
+    })?;
+
+    let h_before = crate::fault_inject::current_process_handle_count()
+        .ok_or_else(|| CuError::Capture("GetProcessHandleCount failed".into()))?
+        as i64;
+    for i in 0..iters {
+        let frame = capture_window_wgc(hwnd, region).map_err(|e| {
+            CuError::Capture(format!(
+                "live WGC gate capture {}/{iters} on self-owned hwnd {hwnd} failed: {e}",
+                i + 1
+            ))
+        })?;
+        if frame.data.is_empty() || frame.width == 0 || frame.height == 0 {
+            return Err(CuError::Capture(format!(
+                "live WGC gate capture {}/{iters} on self-owned hwnd {hwnd} produced an empty frame",
+                i + 1
+            )));
         }
-        unsafe {
-            dev.d3d_context.ClearState();
-            dev.d3d_context.Flush();
-        }
+        drop(frame);
     }
-    let h_after = crate::fault_inject::current_process_handle_count().unwrap_or(0) as i64;
+    let h_after = crate::fault_inject::current_process_handle_count()
+        .ok_or_else(|| CuError::Capture("GetProcessHandleCount failed".into()))?
+        as i64;
+    tracing::debug!(
+        hwnd,
+        iters,
+        delta = h_after - h_before,
+        "live WGC handle gate finished on self-owned test window"
+    );
     Ok(h_after - h_before)
 }
 
@@ -521,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn wgc_shared_device_and_frame_pool_reuse_and_resize_smoke() {
+    fn wgc_shared_device_is_reused_and_pools_close_cleanly() {
         ensure_wgc_mta_anchored();
         let _com = match ComMtaGuard::enter() {
             Ok(c) => c,
@@ -531,35 +752,45 @@ mod tests {
             Width: 320,
             Height: 240,
         };
-        let sz2 = windows::Graphics::SizeInt32 {
-            Width: 640,
-            Height: 360,
-        };
         let mut dev_slot = WGC_SHARED_DEVICE.lock();
         if dev_slot.is_none() {
-            match create_wgc_shared_device(sz1) {
+            match create_wgc_shared_device() {
                 Ok(d) => *dev_slot = Some(d),
                 Err(_) => return,
             }
         }
         let dev = dev_slot.as_mut().unwrap();
-        dev.pool
-            .Recreate(
-                &dev.winrt_device,
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                1,
-                sz2,
-            )
-            .expect("pool.Recreate on resize");
-        dev.pool_size = sz2;
-        dev.pool
-            .Recreate(
+        // Two sequential pools on the reused device: each must be creatable (proves the shared
+        // device stays healthy) and each `PoolCloser` must release its own resources.
+        for _ in 0..2 {
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
                 &dev.winrt_device,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
                 1,
                 sz1,
             )
-            .expect("pool.Recreate back");
-        dev.pool_size = sz1;
+            .expect("CreateFreeThreaded on reused shared device");
+            drop(PoolCloser(Some(pool)));
+        }
+    }
+
+    #[test]
+    fn wgc_self_owned_window_supports_consecutive_captures_without_e_unexpected() {
+        if std::env::var_os("WIN_CU_SKIP_LIVE_WGC_GATE").is_some()
+            || !is_wgc_supported()
+            || !crate::window::is_thread_on_input_desktop()
+        {
+            eprintln!("SKIP live WGC consecutive capture test (non-DWM/secondary desktop or WIN_CU_SKIP_LIVE_WGC_GATE set)");
+            return;
+        }
+        ensure_wgc_mta_anchored();
+        let win = TempWgcGateWindow::spawn().expect("spawn self-owned WGC test window");
+        for attempt in 1..=3 {
+            let frame = capture_window_wgc(win.hwnd, win.region).unwrap_or_else(|e| {
+                panic!("WGC capture #{attempt} failed (E_UNEXPECTED regression?): {e}")
+            });
+            assert!(frame.width > 0 && frame.height > 0);
+            assert!(!frame.data.is_empty());
+        }
     }
 }

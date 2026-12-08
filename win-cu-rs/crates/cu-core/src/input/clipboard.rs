@@ -3,6 +3,7 @@
 use std::ptr::copy_nonoverlapping;
 use std::time::Duration;
 
+use parking_lot::Mutex;
 use windows::Win32::Foundation::{
     GetLastError, GlobalFree, SetLastError, ERROR_SUCCESS, HANDLE, HGLOBAL, HWND,
 };
@@ -142,14 +143,63 @@ unsafe fn set_clipboard_bytes(
     Ok(())
 }
 
+const ERROR_ACCESS_DENIED_CODE: u32 = 5;
+const ERROR_CLIPBOARD_NOT_OPEN_CODE: u32 = 1418;
+
+/// Process-wide clipboard mutex: prevents concurrent threads inside the same process from
+/// interleaving `OpenClipboard(NULL)` / `CloseClipboard()`, which otherwise causes
+/// `Win32 1418 (ERROR_CLIPBOARD_NOT_OPEN)`.
+static CLIPBOARD_LOCK: Mutex<()> = Mutex::new(());
+
+fn is_transient_clipboard_err(err: &CuError) -> bool {
+    matches!(
+        err,
+        CuError::Win32 {
+            code: ERROR_ACCESS_DENIED_CODE | ERROR_CLIPBOARD_NOT_OPEN_CODE,
+            ..
+        }
+    )
+}
+
 fn open_clipboard_retry() -> CuResult<()> {
-    for _ in 0..8 {
+    for attempt in 0..10u64 {
         if unsafe { OpenClipboard(HWND::default()) }.is_ok() {
             return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(15));
+        std::thread::sleep(Duration::from_millis(15 + attempt * 5));
     }
     Err(win32_err("OpenClipboard"))
+}
+
+/// Serialize in-process clipboard access and retry transient Win32 `1418` (`ERROR_CLIPBOARD_NOT_OPEN`)
+/// / `5` (`ERROR_ACCESS_DENIED`) contention caused by background clipboard managers or parallel
+/// test processes.
+fn with_open_clipboard<T, F>(mut op: F) -> CuResult<T>
+where
+    F: FnMut() -> CuResult<T>,
+{
+    let _guard = CLIPBOARD_LOCK.lock();
+    let mut last_err: Option<CuError> = None;
+    for attempt in 0..8u64 {
+        if let Err(e) = open_clipboard_retry() {
+            last_err = Some(e);
+            std::thread::sleep(Duration::from_millis(20 + attempt * 10));
+            continue;
+        }
+        let res = op();
+        unsafe {
+            let _ = CloseClipboard();
+        }
+        match res {
+            Ok(v) => return Ok(v),
+            Err(e) if is_transient_clipboard_err(&e) && attempt + 1 < 8 => {
+                last_err = Some(e);
+                std::thread::sleep(Duration::from_millis(20 + attempt * 15));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| win32_err("OpenClipboard")))
 }
 
 /// Enumerate human-readable names for all formats currently on the clipboard.
@@ -158,8 +208,7 @@ fn open_clipboard_retry() -> CuResult<()> {
 /// registered formats (for example `PNG`, `HTML Format`, or `image/svg+xml`)
 /// are resolved through `GetClipboardFormatNameW`.
 pub fn list_formats() -> CuResult<Vec<String>> {
-    open_clipboard_retry()?;
-    let res = (|| {
+    with_open_clipboard(|| {
         let mut names = Vec::new();
         let mut format = 0u32;
         loop {
@@ -178,18 +227,13 @@ pub fn list_formats() -> CuResult<Vec<String>> {
             names.push(clipboard_format_name(format));
         }
         Ok(names)
-    })();
-    unsafe {
-        let _ = CloseClipboard();
-    }
-    res
+    })
 }
 
 /// Read raw PNG bytes from the registered `PNG` clipboard format, if present.
 pub fn get_png_bytes() -> CuResult<Option<Vec<u8>>> {
     let format = registered_png_format()?;
-    open_clipboard_retry()?;
-    let res = (|| {
+    with_open_clipboard(|| {
         if unsafe { IsClipboardFormatAvailable(format) }.is_err() {
             return Ok(None);
         }
@@ -204,25 +248,16 @@ pub fn get_png_bytes() -> CuResult<Option<Vec<u8>>> {
         let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
         let _ = unsafe { GlobalUnlock(hmem) };
         Ok(Some(bytes))
-    })();
-    unsafe {
-        let _ = CloseClipboard();
-    }
-    res
+    })
 }
 
 /// Write raw PNG bytes to the registered `PNG` clipboard format.
 pub fn set_png_bytes(png: &[u8]) -> CuResult<()> {
     let format = registered_png_format()?;
-    open_clipboard_retry()?;
-    let res = (|| unsafe {
+    with_open_clipboard(|| unsafe {
         EmptyClipboard().map_err(|_| win32_err("EmptyClipboard"))?;
         set_clipboard_bytes(format, png, "SetClipboardData(PNG)")
-    })();
-    unsafe {
-        let _ = CloseClipboard();
-    }
-    res
+    })
 }
 
 /// Write an image to the clipboard once in both `CF_DIB` and registered `PNG` formats.
@@ -243,23 +278,17 @@ pub fn set_image_dual_format(
     let dib = encode_dib32_bgra_bottom_up(width, height, bgra_top_down)?;
     let png_format = registered_png_format()?;
 
-    open_clipboard_retry()?;
-    let res = (|| unsafe {
+    with_open_clipboard(|| unsafe {
         EmptyClipboard().map_err(|_| win32_err("EmptyClipboard"))?;
         set_clipboard_bytes(CF_DIB, &dib, "SetClipboardData(CF_DIB)")?;
         set_clipboard_bytes(png_format, png_bytes, "SetClipboardData(PNG)")?;
         Ok(())
-    })();
-    unsafe {
-        let _ = CloseClipboard();
-    }
-    res
+    })
 }
 
 /// Read plain Unicode text from the Windows clipboard.
 pub fn get_text() -> CuResult<Option<String>> {
-    open_clipboard_retry()?;
-    let res = (|| {
+    with_open_clipboard(|| {
         if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_err() {
             return Ok(None);
         }
@@ -279,11 +308,7 @@ pub fn get_text() -> CuResult<Option<String>> {
             let _ = GlobalUnlock(HGLOBAL(handle.0));
             Ok(Some(text))
         }
-    })();
-    unsafe {
-        let _ = CloseClipboard();
-    }
-    res
+    })
 }
 
 /// Write plain Unicode text to the Windows clipboard.
@@ -292,8 +317,7 @@ pub fn set_text(text: &str) -> CuResult<()> {
     utf16.push(0);
     let byte_len = utf16.len() * std::mem::size_of::<u16>();
 
-    open_clipboard_retry()?;
-    let res = (|| unsafe {
+    with_open_clipboard(|| unsafe {
         EmptyClipboard().map_err(|_| win32_err("EmptyClipboard"))?;
         let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len).map_err(|_| win32_err("GlobalAlloc"))?;
         let dst = GlobalLock(hmem) as *mut u16;
@@ -308,11 +332,7 @@ pub fn set_text(text: &str) -> CuResult<()> {
             return Err(win32_err("SetClipboardData"));
         }
         Ok(())
-    })();
-    unsafe {
-        let _ = CloseClipboard();
-    }
-    res
+    })
 }
 
 /// Snapshot of clipboard Unicode text that can be restored after paste.

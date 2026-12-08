@@ -453,6 +453,88 @@ impl WindowManager {
             Some(from_hwnd(final_h))
         }
     }
+
+    /// Returns `true` if `candidate_hwnd` is an owned modal / popup window belonging to
+    /// `owner_hwnd` (direct or chained `GW_OWNER`, `GetLastActivePopup`, or same-PID modal dialog
+    /// spawned while `owner_hwnd` is disabled). Used by pre-click TOCTOU verification so clicking
+    /// an app's own dialog (e.g. CorelDRAW's font substitution or Import dialog) is not falsely
+    /// blocked as `TOCTOU_WINDOW_CHANGED`.
+    pub fn is_owned_modal_of(&self, candidate_hwnd: isize, owner_hwnd: isize) -> bool {
+        if candidate_hwnd == 0 || owner_hwnd == 0 {
+            return false;
+        }
+        if candidate_hwnd == owner_hwnd {
+            return true;
+        }
+        let cand = to_hwnd(candidate_hwnd);
+        let owner = to_hwnd(owner_hwnd);
+        if !unsafe { IsWindow(cand).as_bool() && IsWindow(owner).as_bool() } {
+            return false;
+        }
+
+        // 1. Walk up the GW_OWNER chain (handles nested dialogs, e.g. Import -> Font Warning).
+        let mut cur = cand;
+        for _ in 0..8 {
+            match unsafe { GetWindow(cur, GW_OWNER) } {
+                Ok(parent) if !parent.is_invalid() => {
+                    if parent == owner {
+                        return true;
+                    }
+                    cur = parent;
+                }
+                _ => break,
+            }
+        }
+
+        // 2. Active popup of owner.
+        let popup = unsafe { GetLastActivePopup(owner) };
+        if !popup.is_invalid() && popup == cand {
+            return true;
+        }
+
+        // 3. Same-PID modal dialog while owner is disabled (e.g. MFC/Qt dialogs without explicit GW_OWNER).
+        let mut cand_pid = 0u32;
+        let mut owner_pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(cand, Some(&mut cand_pid));
+            GetWindowThreadProcessId(owner, Some(&mut owner_pid));
+        }
+        if cand_pid != 0 && cand_pid == owner_pid {
+            let owner_disabled = !unsafe { IsWindowEnabled(owner).as_bool() };
+            let ex = unsafe { GetWindowLongW(cand, GWL_EXSTYLE) as u32 };
+            let cls = read_class_name(cand);
+            let is_dialog = cls == "#32770" || (ex & WS_EX_DLGMODALFRAME.0) != 0;
+            if owner_disabled || is_dialog {
+                return true;
+            }
+        }
+
+        false
+    }
+}
+
+fn desktop_name(hdesk: windows::Win32::System::StationsAndDesktops::HDESK) -> Option<String> {
+    use windows::Win32::System::StationsAndDesktops::{GetUserObjectInformationW, UOI_NAME};
+    let mut buf = [0u16; 256];
+    let mut needed = 0u32;
+    let ok = unsafe {
+        GetUserObjectInformationW(
+            windows::Win32::Foundation::HANDLE(hdesk.0),
+            UOI_NAME,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            (buf.len() * std::mem::size_of::<u16>()) as u32,
+            Some(&mut needed),
+        )
+    };
+    if ok.is_err() || needed < 2 {
+        return None;
+    }
+    let u16_len = ((needed as usize) / 2).min(buf.len());
+    let trimmed = buf[..u16_len]
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(u16_len);
+    Some(String::from_utf16_lossy(&buf[..trimmed]))
 }
 
 /// Explicit Win32 `OpenInputDesktop` interactive session liveness probe (`v3.1.2`).
@@ -474,6 +556,33 @@ pub fn is_input_desktop_accessible() -> bool {
             }
             Err(_) => false,
         }
+    }
+}
+
+/// Returns `true` only when `OpenInputDesktop` is accessible AND the calling thread's desktop
+/// matches the active DWM-composited input desktop (e.g. both are `"Default"`). Returns `false`
+/// inside secondary/sandboxed desktops (such as `exebox-*`) where DWM does not composite newly
+/// created windows.
+pub fn is_thread_on_input_desktop() -> bool {
+    use windows::Win32::System::StationsAndDesktops::{
+        CloseDesktop, GetThreadDesktop, OpenInputDesktop, DESKTOP_ACCESS_FLAGS,
+        DESKTOP_CONTROL_FLAGS,
+    };
+    unsafe {
+        let Ok(input_desk) = OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(0x0001),
+        ) else {
+            return false;
+        };
+        let input_name = desktop_name(input_desk);
+        let _ = CloseDesktop(input_desk);
+        let Ok(thread_desk) = GetThreadDesktop(GetCurrentThreadId()) else {
+            return false;
+        };
+        let thread_name = desktop_name(thread_desk);
+        matches!((input_name, thread_name), (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b))
     }
 }
 

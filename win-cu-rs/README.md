@@ -1,4 +1,4 @@
-# `win-cu-rs` v3.1.3 — Native Rust Windows Desktop & Cross-App Workflow MCP OS
+# `win-cu-rs` v3.1.4 — Native Rust Windows Desktop & Cross-App Workflow MCP OS
 
 ![win-cu-rs v3.1.0 Live Desktop Automation & Screen Recording](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.webp)
 
@@ -12,7 +12,7 @@ Zero-Python, zero-`tokio`, native Rust Windows automation & multi-vertical workf
 
 ```text
 cu-mcp-server      (win-cu-mcp.exe MCP stdio + --com-worker | win-cu-nm-shim.exe stateless NM shim)
-  └─ cu-engine     (DesktopEngine, CapabilityRouter + 11 signed AppProfiles, ArtifactPipeline,
+  └─ cu-engine     (DesktopEngine, CapabilityRouter + 12 signed AppProfiles, ArtifactPipeline,
                     Design CanvasModel/CIEDE2000/SVG-QA, Video RationalTime/SRT-EDL/RenderSupervisor,
                     ContentPackage/PublishBoundaryGuard, WorkflowCheckpoint/HumanHandoff/RDP-Guard,
                     ActionTxnSupervisor, FlightRecorder, BenchmarkHarness, LayoutMemory)
@@ -33,7 +33,7 @@ browser-extension/ (Chrome & Edge MV3 Service Worker + recursive OOPIF Target.se
   - Built-in Privacy Guard refuses to record password managers (`1Password`, `Bitwarden`, `KeePass`), UAC (`consent.exe`), or banking screens unless explicitly overridden (`allow_sensitive_screen=true`).
 
 - **Capability-First Routing (`OfflineFile > COM > Plugin > ScriptApi > CDP > UIA > Vision > GUI`)**:
-  - `CapabilityRouter` + 11 signed declarative `AppProfile`s spanning **Office** (`excel`, `word`, `powerpoint`, `wps`, `outlook`, `feishu`), **Design** (`photoshop`, `figma`), **Video** (`resolve`, `capcut`), and **Self-Media** (`xiaohongshu`); incremental `SceneGraphSnapshot` v1 compresses observations into structural deltas + targeted crop budgets.
+  - `CapabilityRouter` + 12 signed declarative `AppProfile`s spanning **Office** (`excel`, `word`, `powerpoint`, `wps`, `outlook`, `feishu`), **Design** (`photoshop`, `coreldraw`, `figma`), **Video** (`resolve`, `capcut`), and **Self-Media** (`xiaohongshu`); incremental `SceneGraphSnapshot` v1 compresses observations into structural deltas + targeted crop budgets.
 - **Daily Office Closed-Loop**:
   - WAL-supervised offline `ArtifactPipeline` (100k+ row O(1)-RAM streaming CSV with formula-injection neutralization, Microsoft Office & WPS compatible OOXML `.xlsx`/`.docx`/`.pptx` generation, PDF inspection, deterministic PPTX layout QA).
   - Win32 IMM32 Chinese `ImeBroker` (blocks accidental `Enter`/`Tab`/`Esc` during active Pinyin composition), native `DialogBroker` (`#32770` / Common Item Dialog / overwrite guard), and `DraftOnly`-default `CommunicationGuard` for email & IM.
@@ -79,8 +79,9 @@ browser-extension/ (Chrome & Edge MV3 Service Worker + recursive OOPIF Target.se
 ### 1. Download / Build
 
 ```powershell
-# Prebuilt: win-cu-mcp.exe (~3.4 MB) + win-cu-nm-shim.exe (~344 KB), zero runtime deps
-cargo build --release --bins   # from source, gnullvm + llvm-mingw toolchain
+# Prebuilt: win-cu-mcp.exe (~3.5 MB) + win-cu-nm-shim.exe (~344 KB), zero runtime deps
+.\scripts\build.ps1 -Action release   # auto-discovers cargo + portable llvm-mingw
+.\scripts\build.ps1 -Action test      # runs full workspace suite + live WGC handle gate
 ```
 
 ### 2. Register as MCP Server

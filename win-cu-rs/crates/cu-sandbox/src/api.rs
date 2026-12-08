@@ -49,6 +49,19 @@ pub struct PixelDiffSummary {
     pub heatmap_png: Option<Vec<u8>>,
 }
 
+/// Strategy used by `desktop_type(clear_first=true)` to clear existing text before typing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ClearMode {
+    /// Classic `Ctrl+A` + `Backspace` (default; works in editors/browsers/multiline fields).
+    #[default]
+    CtrlA,
+    /// `End -> Shift+Home -> Backspace` + `Home -> Shift+End -> Backspace`: clears only the
+    /// focused single-line edit box / numeric spinbox without triggering global canvas `Ctrl+A`
+    /// in CAD/design property bars (e.g. CorelDRAW X/Y/W/H boxes).
+    HomeShiftEnd,
+}
+
 /// Optional safety controls shared by high-risk desktop input actions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionOptions {
@@ -71,10 +84,22 @@ pub struct ActionOptions {
     /// the action aborts with `STALE_FRAME_ABORT` to prevent acting on outdated visual state.
     #[serde(default)]
     pub expected_frame_id: Option<u64>,
+    /// Allow pre-click TOCTOU check to pass when the window under the cursor is an owned modal /
+    /// popup dialog of `target_hwnd` (default: `true`).
+    #[serde(default = "default_allow_owned_modal")]
+    pub allow_owned_modal: bool,
+    /// How `clear_first=true` clears an input field (`ctrl_a` default, or `home_shift_end` for
+    /// CAD/design property bars where global `Ctrl+A` selects canvas objects instead of field text).
+    #[serde(default)]
+    pub clear_mode: ClearMode,
 }
 
 const fn default_max_retries() -> u32 {
     1
+}
+
+const fn default_allow_owned_modal() -> bool {
+    true
 }
 
 impl Default for ActionOptions {
@@ -86,6 +111,8 @@ impl Default for ActionOptions {
             hud: false,
             approval_token: None,
             expected_frame_id: None,
+            allow_owned_modal: default_allow_owned_modal(),
+            clear_mode: ClearMode::default(),
         }
     }
 }

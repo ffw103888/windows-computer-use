@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use rhai::{Dynamic, Engine, EvalAltResult, Scope};
 
-use cu_core::geometry::{Point, Space};
+use cu_core::geometry::{Point, Rect, Space};
 
-use crate::api::{ActionOptions, CuaApi};
+use crate::api::{ActionOptions, ClearMode, CuaApi};
 use crate::error::SandboxResult;
 use crate::runtime::{RunCodeResult, ScriptRuntime};
 
@@ -24,6 +24,24 @@ fn parse_space(s: &str) -> Space {
 
 fn to_eval_err(e: impl std::fmt::Display) -> Box<EvalAltResult> {
     e.to_string().into()
+}
+
+fn format_text_matches(matches: &[cu_perception::types::TextMatch]) -> String {
+    matches
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            format!(
+                "[{}] \"{}\" px=({},{}) conf={:.2}",
+                i + 1,
+                m.text,
+                m.screen_center.x,
+                m.screen_center.y,
+                m.confidence
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -123,21 +141,62 @@ impl RhaiRuntime {
                 "cua_find_text",
                 move |query: &str, fuzzy: bool| -> Result<String, Box<EvalAltResult>> {
                     let matches = a.find_text(query, None, fuzzy).map_err(to_eval_err)?;
-                    let compact: Vec<String> = matches
-                        .iter()
-                        .enumerate()
-                        .map(|(i, m)| {
-                            format!(
-                                "[{}] \"{}\" px=({},{}) conf={:.2}",
-                                i + 1,
-                                m.text,
-                                m.screen_center.x,
-                                m.screen_center.y,
-                                m.confidence
-                            )
-                        })
-                        .collect();
-                    Ok(compact.join("\n"))
+                    Ok(format_text_matches(&matches))
+                },
+            );
+        }
+        {
+            let a = Arc::clone(&api);
+            engine.register_fn(
+                "cua_find_text",
+                move |query: &str, hwnd: i64, fuzzy: bool| -> Result<String, Box<EvalAltResult>> {
+                    let matches = if hwnd != 0 {
+                        a.find_text_in_window(hwnd as isize, query, None, fuzzy)
+                            .map_err(to_eval_err)?
+                    } else {
+                        a.find_text(query, None, fuzzy).map_err(to_eval_err)?
+                    };
+                    Ok(format_text_matches(&matches))
+                },
+            );
+        }
+        {
+            let a = Arc::clone(&api);
+            engine.register_fn(
+                "cua_find_text",
+                move |query: &str,
+                      hwnd: i64,
+                      left: i64,
+                      top: i64,
+                      right: i64,
+                      bottom: i64,
+                      fuzzy: bool|
+                      -> Result<String, Box<EvalAltResult>> {
+                    let rect = Rect::new(left as i32, top as i32, right as i32, bottom as i32);
+                    let matches = if hwnd != 0 {
+                        a.find_text_in_window(hwnd as isize, query, Some(rect), fuzzy)
+                            .map_err(to_eval_err)?
+                    } else {
+                        a.find_text(query, Some(rect), fuzzy).map_err(to_eval_err)?
+                    };
+                    Ok(format_text_matches(&matches))
+                },
+            );
+        }
+        {
+            let a = Arc::clone(&api);
+            engine.register_fn(
+                "cua_find_text_region",
+                move |query: &str,
+                      left: i64,
+                      top: i64,
+                      right: i64,
+                      bottom: i64,
+                      fuzzy: bool|
+                      -> Result<String, Box<EvalAltResult>> {
+                    let rect = Rect::new(left as i32, top as i32, right as i32, bottom as i32);
+                    let matches = a.find_text(query, Some(rect), fuzzy).map_err(to_eval_err)?;
+                    Ok(format_text_matches(&matches))
                 },
             );
         }
@@ -162,6 +221,35 @@ impl RhaiRuntime {
                     )
                     .map_err(to_eval_err)
                     .map(|report| report.summary)
+                },
+            );
+        }
+        {
+            let a = Arc::clone(&api);
+            engine.register_fn(
+                "cua_click_verified",
+                move |x: i64,
+                      y: i64,
+                      space: &str,
+                      max_retries: i64|
+                      -> Result<String, Box<EvalAltResult>> {
+                    let opts = ActionOptions {
+                        verify: true,
+                        max_retries: max_retries.max(0) as u32,
+                        ..ActionOptions::default()
+                    };
+                    let report = a
+                        .click(
+                            x as i32,
+                            y as i32,
+                            parse_space(space),
+                            "left",
+                            1,
+                            None,
+                            opts,
+                        )
+                        .map_err(to_eval_err)?;
+                    serde_json::to_string(&report).map_err(to_eval_err)
                 },
             );
         }
@@ -196,6 +284,20 @@ impl RhaiRuntime {
         {
             let a = Arc::clone(&api);
             engine.register_fn(
+                "cua_click_text",
+                move |query: &str, hwnd: i64, fuzzy: bool| -> Result<String, Box<EvalAltResult>> {
+                    if hwnd != 0 {
+                        a.click_text_in_window(hwnd as isize, query, None, fuzzy)
+                            .map_err(to_eval_err)
+                    } else {
+                        a.click_text(query, None, fuzzy).map_err(to_eval_err)
+                    }
+                },
+            );
+        }
+        {
+            let a = Arc::clone(&api);
+            engine.register_fn(
                 "cua_type",
                 move |text: &str,
                       clear_first: bool,
@@ -210,11 +312,85 @@ impl RhaiRuntime {
         {
             let a = Arc::clone(&api);
             engine.register_fn(
+                "cua_type_mode",
+                move |text: &str,
+                      clear_first: bool,
+                      clear_mode: &str,
+                      press_enter: bool|
+                      -> Result<String, Box<EvalAltResult>> {
+                    let mode = match clear_mode.trim().to_ascii_lowercase().as_str() {
+                        "home_shift_end" => ClearMode::HomeShiftEnd,
+                        _ => ClearMode::CtrlA,
+                    };
+                    let opts = ActionOptions {
+                        clear_mode: mode,
+                        ..ActionOptions::default()
+                    };
+                    a.type_text(text, clear_first, press_enter, opts)
+                        .map_err(to_eval_err)
+                        .map(|report| report.summary)
+                },
+            );
+        }
+        {
+            let a = Arc::clone(&api);
+            engine.register_fn(
+                "cua_type_verified",
+                move |text: &str,
+                      clear_first: bool,
+                      press_enter: bool,
+                      max_retries: i64|
+                      -> Result<String, Box<EvalAltResult>> {
+                    let opts = ActionOptions {
+                        verify: true,
+                        max_retries: max_retries.max(0) as u32,
+                        ..ActionOptions::default()
+                    };
+                    let report = a
+                        .type_text(text, clear_first, press_enter, opts)
+                        .map_err(to_eval_err)?;
+                    serde_json::to_string(&report).map_err(to_eval_err)
+                },
+            );
+        }
+        {
+            let a = Arc::clone(&api);
+            engine.register_fn(
                 "cua_hotkey",
                 move |keys: &str| -> Result<String, Box<EvalAltResult>> {
                     a.hotkey(keys, ActionOptions::default())
                         .map_err(to_eval_err)
                         .map(|report| report.summary)
+                },
+            );
+        }
+        {
+            let a = Arc::clone(&api);
+            engine.register_fn(
+                "cua_hotkey_verified",
+                move |keys: &str, max_retries: i64| -> Result<String, Box<EvalAltResult>> {
+                    let opts = ActionOptions {
+                        verify: true,
+                        max_retries: max_retries.max(0) as u32,
+                        ..ActionOptions::default()
+                    };
+                    let report = a.hotkey(keys, opts).map_err(to_eval_err)?;
+                    serde_json::to_string(&report).map_err(to_eval_err)
+                },
+            );
+        }
+        {
+            let a = Arc::clone(&api);
+            engine.register_fn(
+                "cua_hotkey_delayed",
+                move |keys: &str, delay_ms: i64| -> Result<String, Box<EvalAltResult>> {
+                    let rep = a
+                        .hotkey(keys, ActionOptions::default())
+                        .map_err(to_eval_err)?;
+                    if delay_ms > 0 {
+                        a.sleep(delay_ms as u64).map_err(to_eval_err)?;
+                    }
+                    Ok(rep.summary)
                 },
             );
         }
@@ -457,7 +633,17 @@ mod tests {
                 note: String::new(),
             })
         }
-        fn find_text(&self, _q: &str, _r: Option<Rect>, _f: bool) -> SandboxResult<Vec<TextMatch>> {
+        fn find_text(&self, q: &str, _r: Option<Rect>, _f: bool) -> SandboxResult<Vec<TextMatch>> {
+            if q == "OK" {
+                return Ok(vec![TextMatch {
+                    text: "OK".into(),
+                    line_text: "OK".into(),
+                    screen_center: Point::new(50, 50),
+                    rect: Rect::new(40, 40, 60, 60),
+                    source: cu_perception::types::MatchSource::Uia,
+                    confidence: 1.0,
+                }]);
+            }
             Ok(vec![])
         }
         fn find_icon(&self, _p: &str, _r: Option<Rect>, _t: f32) -> SandboxResult<Vec<IconMatch>> {
@@ -639,5 +825,32 @@ mod tests {
             res.error
         );
         assert!(res.released_on_error >= 1);
+    }
+
+    #[test]
+    fn rhai_supports_hwnd_region_and_verified_parity_helpers() {
+        let api = Arc::new(DummyApi {
+            released: AtomicUsize::new(0),
+        });
+        let mut rt = RhaiRuntime::new(api);
+        let code = r#"
+            let f1 = cua_find_text("页 1", 12345, true);
+            let f2 = cua_find_text("文件", 12345, 0, 0, 1000, 100, true);
+            let f3 = cua_find_text_region("编辑", 0, 0, 1000, 100, true);
+            let ct = cua_click_text("OK", 12345, true);
+            let cv = cua_click_verified(10, 20, "px", 2);
+            let tm = cua_type_mode("120", true, "home_shift_end", true);
+            let tv = cua_type_verified("abc", false, false, 1);
+            let hv = cua_hotkey_verified("delete", 2);
+            let hd = cua_hotkey_delayed("ctrl+i", 1);
+            inspect(cv);
+            inspect(hv);
+            ct + "|" + tm + "|" + hd + "|" + f1 + f2 + f3 + tv
+        "#;
+        let res = rt.run(code).unwrap();
+        assert!(res.ok, "unexpected rhai error: {:?}", res.error);
+        assert_eq!(res.inspected_texts.len(), 2);
+        assert!(res.inspected_texts[0].contains("\"ok\":true"));
+        assert!(res.inspected_texts[1].contains("\"ok\":true"));
     }
 }

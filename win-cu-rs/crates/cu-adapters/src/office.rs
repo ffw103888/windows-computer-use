@@ -28,7 +28,7 @@ fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-pub(crate) fn progid_clsid(progid: &'static str) -> Result<GUID, AdapterError> {
+pub(crate) fn progid_clsid(progid: &str) -> Result<GUID, AdapterError> {
     let w = wide_null(progid);
     unsafe { CLSIDFromProgID(PCWSTR::from_raw(w.as_ptr())) }.map_err(|e| {
         AdapterError::Unavailable(format!(
@@ -38,7 +38,7 @@ pub(crate) fn progid_clsid(progid: &'static str) -> Result<GUID, AdapterError> {
     })
 }
 
-pub(crate) fn attach_active_dispatch(progid: &'static str) -> Result<IDispatch, AdapterError> {
+pub(crate) fn attach_active_dispatch(progid: &str) -> Result<IDispatch, AdapterError> {
     let clsid = progid_clsid(progid)?;
     unsafe {
         let mut active: Option<windows::core::IUnknown> = None;

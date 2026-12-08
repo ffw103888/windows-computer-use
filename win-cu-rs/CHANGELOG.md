@@ -1,8 +1,40 @@
 # Changelog
 
+## [3.1.4] - 2026-12-08
+
+Major stability, CorelDRAW 2026 ultrawide audit, WGC handle-leak root-cause fix, and test-determinism release:
+
+### Fixed
+
+- **Per-HWND WGC Capture 2nd-Call `E_UNEXPECTED (0x8000FFFF)` & ~2 Handles/Call Leak (`cu-core/src/capture/wgc.rs`)**:
+  - The `v3.1.3` pooling rework reused one `Direct3D11CaptureFramePool` across multiple captures, causing the second `CreateCaptureSession` on any GPU/HDR window falling back to WGC to fail with `E_UNEXPECTED (0x8000FFFF)`.
+  - Switched to one frame pool per capture closed by RAII `PoolCloser`, cached `GraphicsCaptureItem` per HWND (`CreateForWindow` retains ~1 DWM handle/call; cache auto-evicts on capture failure or recycled HWND), and reordered teardown to `session -> pool -> ClearState + Flush` so D3D11 deferred destruction returns the pool's kernel handles immediately (`30` live per-HWND WGC captures = **0 handle delta**, down from `+61`).
+- **P0 Extended-Key & Heavyweight-App Hotkey Reliability (`cu-core/src/input/keyboard.rs`, `cu-engine/src/engine.rs`)**:
+  - Added `key_event_spec(vk)` using `MAPVK_VK_TO_VSC_EX` with deterministic AT set-1 scan code fallback (`VK_DELETE -> 0x53`, `VK_INSERT -> 0x52`, arrows/Home/End/PgUp/PgDn) and mandatory `KEYEVENTF_EXTENDEDKEY` on both keydown and keyup, surfaced in `desktop_hotkey(dry_run=true)` (`key_specs`). Added `insert`/`ins`/`printscreen`/`rshift`/`rctrl`/`ralt` to `parse_vk`.
+  - Updated `disable_ime_on_foreground()` to query `IMC_GETOPENSTATUS` first and only send `IMC_SETOPENSTATUS(0)` (with a 15ms settle pause) when the IME is actually open, eliminating focus/keystroke swallowing in native C++/MFC apps (CorelDRAW 2026).
+  - Hardened `hotkey()` pacing (`22ms` inter-key / `35ms` hold / `16ms` release / `25ms` post-chord cooldown) and wired `verify=true` + `max_retries` visual MAD verification into `desktop_hotkey`.
+- **P0 Owned-Modal TOCTOU False-Positive (`cu-core/src/window.rs`, `cu-engine/src/engine.rs`, `cu-sandbox/src/api.rs`)**:
+  - Added `WindowManager::is_owned_modal_of(candidate, owner)` walking the `GW_OWNER` chain, `GetLastActivePopup`, and same-PID disabled-owner modal checks. Pre-click TOCTOU verification now allows clicks on owned modal/popup dialogs of `target_hwnd` by default (`allow_owned_modal: true`, configurable on `desktop_click`) instead of aborting with `TOCTOU_WINDOW_CHANGED`.
+- **P0 CorelDRAW Versioned ProgID Fallback (`cu-adapters/src/coreldraw.rs`, `cu-adapters/src/office.rs`)**:
+  - `CorelDrawComAdapter` now probes unversioned `CorelDRAW.Application` plus versioned ProgIDs `.30` down to `.17` (discovering `CorelDRAW.Application.27` on CorelDRAW 2026) and returns an explicit diagnostic when CorelDRAW is installed but its interactive GUI session is not registered in Windows ROT (`MK_E_UNAVAILABLE 0x800401E3`).
+- **P1 `desktop_observe(include_ocr=true)` Missing OCR Body (`cu-mcp-server/src/tools.rs`)**:
+  - `desktop_observe` now prints recognized OCR lines (`[OCR i] "text" px=(x,y) rect=(...) conf=1.00`) in the response body whenever `include_ocr=true`, matching UIA output behavior.
+- **P1 Ultrawide Small-Font OCR Recovery (`cu-perception/src/ocr/preprocess.rs`, `cu-engine/src/engine.rs`)**:
+  - Raised WinRT upscale ceiling from `3200px` to `4096px`, added `2.5x` automatic upscale for narrow small-font UI strips (`height <= 120`), and added automatic 2×2 overlapping tiled OCR fallback for high-res/ultrawide captures (`>= 2000px` wide, e.g. `3440×1393` at 100% DPI) so small CJK menu items and page tabs receive genuine `2.0x` upscaling.
+- **P2 Clipboard `Win32 1418 (ERROR_CLIPBOARD_NOT_OPEN)` Test Flake (`cu-core/src/input/clipboard.rs`)**:
+  - Added process-wide `CLIPBOARD_LOCK` mutex and full-operation retry (`with_open_clipboard`, up to 8× with backoff on Win32 `1418`/`5`), eliminating concurrent-thread and background clipboard-manager flakes deterministically.
+
+### Added & Changed
+
+- **Rhai Runtime API Parity (`cu-sandbox/src/rhai_rt.rs`, `runtime.rs`)**: Added `cua_find_text(query, hwnd, fuzzy)`, `cua_find_text(query, hwnd, l, t, r, b, fuzzy)`, `cua_find_text_region(...)`, `cua_click_text(query, hwnd, fuzzy)`, `cua_click_verified(...)`, `cua_type_mode(text, clear_first, clear_mode, press_enter)`, `cua_type_verified(...)`, `cua_hotkey_verified(keys, max_retries)`, and `cua_hotkey_delayed(keys, delay_ms)`.
+- **CAD/Design-Safe `clear_mode` on `desktop_type`**: Added `clear_mode: "ctrl_a" | "home_shift_end"` so clearing property-bar numeric inputs (e.g. CorelDRAW `X`/`Y`/`W`/`H`) does not trigger global canvas `Ctrl+A`.
+- **Signed `coreldraw` `AppProfile` & Schema Enums (`cu-engine/src/capability.rs`, `cu-mcp-server/src/tools.rs`)**: Added signed builtin `coreldraw` profile (**12** profiles total), enumerated `available_channels` (`offline_file`..`gui_input`), and documented `UploadState` tagged variants (`bytes_sent` on `uploading`) in `desktop_operate` schema.
+- **Privacy-Safe Self-Owned Live WGC Handle Gate (`cu-core/src/capture/wgc.rs`, `cu-engine/tests/soak_slo.rs`)**: `soak_slo` and unit tests now spawn an ephemeral, non-activating blank Win32 window (`TempWgcGateWindow`) for 30-iter live WGC verification—never capturing any personal user application window—and fail strictly on error (`WIN_CU_SKIP_LIVE_WGC_GATE=1` opts out on non-desktop CI).
+- **Reproducible Portable Build Script (`scripts/build.ps1`)**: Auto-discovers `cargo` and local `llvm-mingw` without hardcoded user paths (`-Action build|release|test|check|fmt`).
+
 ## [3.1.3] - 2026-12-08
 
-Critical P1 handle-leak fix & alignment release addressing the independent 1,216-call multi-app A/B audit of `v3.1.2`:
+Critical P1 handle-leak mitigation & alignment release addressing the independent 1,216-call multi-app A/B audit of `v3.1.2` *(note: post-release root-cause isolation in `v3.1.4` confirmed the live WGC path on this host leaked ~2.03 handles/call from `CreateForWindow` + pre-close `Flush` order and fixed the reused-pool `E_UNEXPECTED` defect)*:
 
 ### Fixed
 

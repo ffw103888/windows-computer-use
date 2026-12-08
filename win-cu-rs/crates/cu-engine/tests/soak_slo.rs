@@ -95,13 +95,30 @@ fn soak_1000_txns_zero_handle_leak_and_perf_jsonl_slo() {
     assert_eq!(report.total_cases, 1001);
     assert!(perf_path.exists());
 
-    // Isolated-process WGC shared-device + reused-pool handle-leak gate (v3.1.3):
-    // runs uncontaminated by sibling unit tests and verifies <= 4 handles across 30 cycles.
-    if let Ok(wgc_delta) = cu_core::capture::wgc::verify_wgc_pool_reuse_handle_delta(30) {
-        assert!(
-            wgc_delta <= 4,
-            "WGC reused-pool 30-iter handle leak detected in isolated process: delta={wgc_delta}"
+    // Isolated-process live WGC handle gate (v3.1.4+): spawns a privacy-safe, self-owned blank
+    // Win32 window (never touching any user app window) and runs 30 real per-HWND captures, each
+    // executing `CreateForWindow` -> capture session -> `FrameArrived` -> explicit
+    // `IClosable::Close()` + post-close D3D `Flush` teardown. On any interactive Windows desktop
+    // (`OpenInputDesktop` accessible), `Err` is strictly fatal. Non-interactive/sandboxed runners
+    // or explicit `WIN_CU_SKIP_LIVE_WGC_GATE=1` skip cleanly unless `WIN_CU_REQUIRE_LIVE_WGC_GATE=1`.
+    let require_gate = std::env::var_os("WIN_CU_REQUIRE_LIVE_WGC_GATE").is_some();
+    if std::env::var_os("WIN_CU_SKIP_LIVE_WGC_GATE").is_some() && !require_gate {
+        eprintln!("SKIP live WGC per-capture handle gate: WIN_CU_SKIP_LIVE_WGC_GATE is set");
+    } else if !cu_core::window::is_thread_on_input_desktop() && !require_gate {
+        eprintln!(
+            "SKIP live WGC per-capture handle gate: thread is not on the active DWM input desktop"
         );
+    } else {
+        match cu_core::capture::wgc::verify_wgc_capture_handle_delta(30) {
+            Ok(delta) => {
+                eprintln!("live WGC per-capture 30-iter handle delta = {delta}");
+                assert!(
+                    delta <= 6,
+                    "live WGC per-capture 30-iter handle leak detected in isolated process: delta={delta}"
+                );
+            }
+            Err(e) => panic!("live WGC per-capture handle gate failed: {e}"),
+        }
     }
 
     drop(harness);

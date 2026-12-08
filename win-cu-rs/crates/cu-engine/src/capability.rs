@@ -594,6 +594,69 @@ fn builtin_profiles() -> Vec<AppProfile> {
         .sign(),
         AppProfile {
             schema_version: PROFILE_SCHEMA_VERSION,
+            app_id: "coreldraw".into(),
+            vertical: "design".into(),
+            process_names: vec!["CorelDRW.exe".into()],
+            window_classes: vec!["CorelDRAW".into()],
+            capabilities: vec![
+                cap(
+                    "coreldraw_com_inspect",
+                    "coreldraw",
+                    SemanticOperationKind::InspectCanvas,
+                    CapabilityKind::Com,
+                    180,
+                    90,
+                    OpRisk::Low,
+                ),
+                cap(
+                    "coreldraw_vision_inspect",
+                    "coreldraw",
+                    SemanticOperationKind::InspectCanvas,
+                    CapabilityKind::Vision,
+                    160,
+                    88,
+                    OpRisk::Low,
+                ),
+                cap(
+                    "coreldraw_com_edit",
+                    "coreldraw",
+                    SemanticOperationKind::EditCanvas,
+                    CapabilityKind::Com,
+                    220,
+                    88,
+                    OpRisk::Medium,
+                ),
+                cap(
+                    "coreldraw_gui_edit",
+                    "coreldraw",
+                    SemanticOperationKind::EditCanvas,
+                    CapabilityKind::GuiInput,
+                    450,
+                    78,
+                    OpRisk::Medium,
+                ),
+                cap(
+                    "coreldraw_gui_export",
+                    "coreldraw",
+                    SemanticOperationKind::ExportArtifact,
+                    CapabilityKind::GuiInput,
+                    600,
+                    80,
+                    OpRisk::Low,
+                ),
+            ],
+            destructive_controls: vec![
+                "delete page".into(),
+                "删除页面".into(),
+                "overwrite".into(),
+                "覆盖".into(),
+            ],
+            default_commit_policy: CommunicationCommitPolicy::DraftOnly,
+            signature: String::new(),
+        }
+        .sign(),
+        AppProfile {
+            schema_version: PROFILE_SCHEMA_VERSION,
             app_id: "figma".into(),
             vertical: "design".into(),
             process_names: vec!["Figma.exe".into(), "chrome.exe".into(), "msedge.exe".into()],
@@ -1055,6 +1118,20 @@ mod tests {
             )
             .unwrap();
         assert_eq!(degraded.selected.channel, CapabilityKind::GuiInput);
+
+        // CorelDRAW signed builtin profile routes Com first and degrades cleanly to GuiInput/Vision.
+        let cdr_edit = router
+            .route("coreldraw", SemanticOperationKind::EditCanvas, None)
+            .unwrap();
+        assert_eq!(cdr_edit.selected.channel, CapabilityKind::Com);
+        let cdr_gui = router
+            .route(
+                "coreldraw",
+                SemanticOperationKind::EditCanvas,
+                Some(&[CapabilityKind::GuiInput]),
+            )
+            .unwrap();
+        assert_eq!(cdr_gui.selected.channel, CapabilityKind::GuiInput);
 
         // Tampered signature MUST be rejected fail-closed.
         let mut tampered = router.profile("excel").unwrap().clone();

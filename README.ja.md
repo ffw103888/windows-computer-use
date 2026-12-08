@@ -11,7 +11,7 @@
 > **軽量・高精度・コンテキスト消費を抑えた Windows ネイティブデスクトップ自動化 MCP エンジン**  
 > デフォルトはオーバーヘッドゼロの純粋な PC 操作。チュートリアル動画や操作マニュアルが必要なときだけ、擬人化カーソル録画・赤枠番号付きスクリーンショット・音声ナレーション・Word 手順書出力をオンデマンドで有効化できます。
 
-[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.1.3-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.3)
+[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.1.4-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.4)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](win-cu-rs/README.md)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP%20(20%20Tools)-10B981)](win-cu-rs/README.md)
 [![Tests](https://img.shields.io/badge/Rust%20Tests-123%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)

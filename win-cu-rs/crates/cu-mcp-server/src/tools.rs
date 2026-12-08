@@ -45,7 +45,7 @@ fn screen_recorder() -> &'static ScreenRecorder {
     static REC: OnceLock<ScreenRecorder> = OnceLock::new();
     REC.get_or_init(ScreenRecorder::new)
 }
-use cu_sandbox::api::{ActionOptions, CuaApi};
+use cu_sandbox::api::{ActionOptions, ClearMode, CuaApi};
 use cu_sandbox::runtime::{ScriptRuntime, API_REFERENCE_DOC};
 
 fn app_script_policy() -> &'static PolicyGuard {
@@ -132,6 +132,15 @@ fn u32_arg(args: &Value, key: &str, default: u32) -> u32 {
 }
 
 fn action_options(args: &Value) -> ActionOptions {
+    let clear_mode = match args
+        .get("clear_mode")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("home_shift_end") => ClearMode::HomeShiftEnd,
+        _ => ClearMode::CtrlA,
+    };
     ActionOptions {
         verify: bool_arg(args, "verify", false),
         max_retries: u32_arg(args, "max_retries", 1),
@@ -142,6 +151,8 @@ fn action_options(args: &Value) -> ActionOptions {
             .and_then(|v| v.as_str())
             .map(str::to_string),
         expected_frame_id: args.get("expected_frame_id").and_then(|v| v.as_u64()),
+        allow_owned_modal: bool_arg(args, "allow_owned_modal", true),
+        clear_mode,
     }
 }
 
@@ -266,7 +277,8 @@ pub fn list_tools() -> Vec<Value> {
                 "verify": { "type": "boolean", "default": false },
                 "max_retries": { "type": "integer", "default": 1 },
                 "dry_run": { "type": "boolean", "default": false },
-                "hud": { "type": "boolean", "default": false }
+                "hud": { "type": "boolean", "default": false },
+                "allow_owned_modal": { "type": "boolean", "default": true, "description": "Allow clicking same-process owned modal/popup dialogs of target_hwnd without triggering TOCTOU_WINDOW_CHANGED." }
             }),
             &[],
         ),
@@ -276,6 +288,7 @@ pub fn list_tools() -> Vec<Value> {
             json!({
                 "text": { "type": "string" },
                 "clear_first": { "type": "boolean", "default": false },
+                "clear_mode": { "type": "string", "enum": ["ctrl_a", "home_shift_end"], "default": "ctrl_a", "description": "Text-clear strategy when clear_first=true: 'ctrl_a' (default) or 'home_shift_end' (safe for CAD/design property-bar numeric inputs where Ctrl+A selects canvas objects)." },
                 "press_enter": { "type": "boolean", "default": false },
                 "verify": { "type": "boolean", "default": false },
                 "max_retries": { "type": "integer", "default": 1 },
@@ -286,9 +299,11 @@ pub fn list_tools() -> Vec<Value> {
         ),
         tool_def(
             "desktop_hotkey",
-            "Send keyboard shortcut chord (e.g. 'ctrl+s', 'ctrl+shift+p') with automatic IME off and RAII LIFO release.",
+            "Send keyboard shortcut chord (e.g. 'ctrl+s', 'ctrl+shift+p', 'delete') with automatic IME off, extended-key scan codes, optional visual verify, and RAII LIFO release.",
             json!({
                 "keys": { "type": "string" },
+                "verify": { "type": "boolean", "default": false },
+                "max_retries": { "type": "integer", "default": 1 },
                 "dry_run": { "type": "boolean", "default": false },
                 "approval_token": { "type": "string", "description": "Optional one-time server approval token for POLICY_BLOCKED high-risk hotkeys." }
             }),
@@ -407,7 +422,14 @@ pub fn list_tools() -> Vec<Value> {
                 "action": { "type": "string", "enum": ["route", "list_profiles", "ime_probe", "detect_dialog", "canvas_map", "design_qa", "timeline_seek_calc", "render_supervise", "content_draft", "publish_guard", "workflow_resume", "handoff", "record_start", "record_stop", "record_status"] },
                 "app": { "type": "string" },
                 "operation": { "type": "string", "enum": ["read_artifact", "transform_artifact", "open_document", "edit_document", "export_artifact", "inspect_canvas", "edit_canvas", "inspect_timeline", "edit_timeline", "prepare_draft", "save_draft", "commit_external"] },
-                "available_channels": { "type": "array", "items": { "type": "string" } },
+                "available_channels": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "enum": ["offline_file", "com", "app_plugin", "script_api", "browser_cdp", "uia", "vision", "gui_input"]
+                    },
+                    "description": "Optional allowlist of currently available CapabilityKind channels for route selection."
+                },
                 "hwnd": { "type": "integer" },
                 "process_name": { "type": "string" },
                 "title_contains": { "type": "string" },
@@ -433,7 +455,7 @@ pub fn list_tools() -> Vec<Value> {
                 "package": { "type": "object", "description": "ContentPackage { package_id, revision, title, body_text, tags, media_hashes, cover_hash, schedule_iso }" },
                 "platform": { "type": "string", "enum": ["xiaohongshu", "douyin", "bilibili", "wechat_mp", "youtube_studio", "x", "notion"] },
                 "account_fingerprint": { "type": "string" },
-                "uploads": { "type": "array", "description": "Array of UploadReceipt { media_hash, state: { state: 'ready'|'uploading'|... }, platform_asset_id }" },
+                "uploads": { "type": "array", "description": "Array of UploadReceipt { media_hash, state: { state: 'ready' } | { state: 'uploading', bytes_sent: 1024 } | { state: 'server_processing' } | { state: 'failed', reason: '...' } | { state: 'selected'|'reading'|'canceled'|'unknown' }, platform_asset_id }" },
                 "intended_commit": { "type": "string", "enum": ["save_draft", "schedule_publish", "publish_now", "send_message", "submit_review"] },
                 "button_probe": { "type": "object", "description": "CommitButtonProbe { visible_text, aria_role, page_url, account_fingerprint, page_generation }" },
                 "expected_generation": { "type": "integer" },
@@ -612,6 +634,22 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                     e.rect.center().x,
                     e.rect.center().y
                 ));
+            }
+            if include_ocr {
+                for (i, m) in obs.text_matches.iter().take(80).enumerate() {
+                    summary.push_str(&format!(
+                        "\n[OCR {}] \"{}\" px=({},{}) rect=({},{},{},{}) conf={:.2}",
+                        i + 1,
+                        m.text,
+                        m.screen_center.x,
+                        m.screen_center.y,
+                        m.rect.left,
+                        m.rect.top,
+                        m.rect.right,
+                        m.rect.bottom,
+                        m.confidence
+                    ));
+                }
             }
             let mut blocks = vec![Content::text(summary)];
             if let Some(png) = obs.png_bytes {
@@ -1879,15 +1917,27 @@ mod tests {
             &self,
             _region: Option<Rect>,
             _include_uia: bool,
-            _include_ocr: bool,
+            include_ocr: bool,
             _include_image: bool,
             _draw_som: bool,
             _draw_grid: bool,
         ) -> SandboxResult<Observation> {
+            let text_matches = if include_ocr {
+                vec![TextMatch {
+                    text: "页 1".into(),
+                    line_text: "页 1".into(),
+                    screen_center: Point::new(120, 980),
+                    rect: Rect::new(100, 970, 140, 990),
+                    source: cu_perception::types::MatchSource::Ocr,
+                    confidence: 1.0,
+                }]
+            } else {
+                vec![]
+            };
             Ok(Observation {
                 capture_rect: Rect::new(0, 0, 10, 10),
                 uia_elements: vec![],
-                text_matches: vec![],
+                text_matches,
                 png_bytes: None,
                 diff_percent: None,
                 unchanged: false,
@@ -2195,5 +2245,60 @@ mod tests {
             Content::Image { mime_type, .. } => assert_eq!(mime_type, "image/png"),
             Content::Text { .. } => panic!("expected second content block to be heatmap PNG"),
         }
+    }
+
+    #[test]
+    fn desktop_observe_prints_ocr_text_and_coordinates_when_include_ocr_true() {
+        let api = Arc::new(MockApi::new(vec![]));
+        let ctx = context_for(&api);
+        let (blocks, is_error) = call_tool(
+            "desktop_observe",
+            &json!({
+                "include_uia": false,
+                "include_ocr": true,
+                "include_image": false
+            }),
+            &ctx,
+        );
+        assert!(!is_error);
+        let text = first_text(&blocks);
+        assert!(text.contains("ocr=1"), "expected ocr=1 header: {text}");
+        assert!(
+            text.contains("[OCR 1] \"页 1\" px=(120,980)"),
+            "expected OCR text & coords in desktop_observe body: {text}"
+        );
+    }
+
+    #[test]
+    fn desktop_operate_routes_coreldraw_and_exposes_schema_enums() {
+        let api = Arc::new(MockApi::new(vec![]));
+        let ctx = context_for(&api);
+        let (blocks, is_error) = call_tool(
+            "desktop_operate",
+            &json!({
+                "action": "route",
+                "app": "coreldraw",
+                "operation": "edit_canvas",
+                "available_channels": ["gui_input"]
+            }),
+            &ctx,
+        );
+        assert!(
+            !is_error,
+            "coreldraw route failed: {:?}",
+            first_text(&blocks)
+        );
+        assert!(first_text(&blocks).contains("\"gui_input\""));
+
+        let tools = list_tools();
+        let operate = tools
+            .iter()
+            .find(|t| t["name"] == "desktop_operate")
+            .expect("desktop_operate schema");
+        let ch_enum = operate["inputSchema"]["properties"]["available_channels"]["items"]["enum"]
+            .as_array()
+            .expect("available_channels enum");
+        assert!(ch_enum.iter().any(|v| v == "gui_input"));
+        assert!(ch_enum.iter().any(|v| v == "offline_file"));
     }
 }

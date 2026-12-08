@@ -11,7 +11,7 @@
 > **Lightweight, precise, context-efficient Windows desktop automation MCP engine.**  
 > Pure desktop control with zero overhead by default — and when you need tutorials or SOP manuals, opt into human-paced video capture, annotated screenshots, voiceover, and Word export on demand.
 
-[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.1.3-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.3)
+[![Rust Native](https://img.shields.io/badge/win--cu--rs-v3.1.4-F97316?logo=rust&logoColor=white)](https://github.com/ffw103888/windows-computer-use/releases/tag/v3.1.4)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](win-cu-rs/README.md)
 [![MCP Ready](https://img.shields.io/badge/Protocol-MCP%20(20%20Tools)-10B981)](win-cu-rs/README.md)
 [![Tests](https://img.shields.io/badge/Rust%20Tests-123%20Passed-22C55E)](win-cu-rs/CHANGELOG.md)

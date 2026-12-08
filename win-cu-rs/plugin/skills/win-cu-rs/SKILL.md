@@ -1,7 +1,7 @@
 ---
 name: win-cu-rs
 description: >-
-  Native Rust Windows desktop automation & cross-app workflow MCP OS (`win-cu-rs` v3.1.3:
+  Native Rust Windows desktop automation & cross-app workflow MCP OS (`win-cu-rs` v3.1.4:
   `win-cu-mcp.exe` + stateless Chrome/Edge `win-cu-nm-shim.exe`). Provides capability-routed
   execution (`OfflineFile > COM > Plugin > CDP > UIA > Vision > GUI`), opt-in Job-Object
   `ScreenRecorder` (`record_start`/`record_status`/`record_stop` -> MP4+WebP with Privacy Guard),

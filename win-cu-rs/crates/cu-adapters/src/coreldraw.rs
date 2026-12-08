@@ -1,8 +1,11 @@
 //! CorelDRAW COM automation adapter via late-bound `IDispatch` + ROT `GetActiveObject`.
 //!
-//! Strictly attaches to an already-running `CorelDRAW.Application` instance (never cold-launches
-//! CorelDRAW), runs on an STA thread with hard wall-clock timeout and `CoCancelCall`, and supports
-//! safe object-model queries (`version`, `active_document`, `document_count`).
+//! Strictly attaches to an already-running CorelDRAW instance (never cold-launches a hidden
+//! empty COM instance), probes both the unversioned `CorelDRAW.Application` ProgID and
+//! versioned ProgIDs (`CorelDRAW.Application.30` down to `.17`, covering CorelDRAW 2026
+//! `CorelDRAW.Application.27` through X7), runs on an STA thread with hard wall-clock timeout
+//! and `CoCancelCall`, and supports safe object-model queries (`version`, `active_document`,
+//! `document_count`).
 
 use std::time::Duration;
 
@@ -15,7 +18,50 @@ use crate::office::{
 use crate::{AdapterError, AppAdapter};
 
 const CORELDRAW_PROGID: &str = "CorelDRAW.Application";
+const MIN_VERSIONED_PROGID: u32 = 17;
+const MAX_VERSIONED_PROGID: u32 = 30;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Ordered candidate ProgIDs: unversioned first, then newest versioned ProgIDs down to X7.
+pub(crate) fn candidate_coreldraw_progids() -> Vec<String> {
+    let mut out = Vec::with_capacity((MAX_VERSIONED_PROGID - MIN_VERSIONED_PROGID + 2) as usize);
+    out.push(CORELDRAW_PROGID.to_string());
+    for ver in (MIN_VERSIONED_PROGID..=MAX_VERSIONED_PROGID).rev() {
+        out.push(format!("{CORELDRAW_PROGID}.{ver}"));
+    }
+    out
+}
+
+/// Return all CorelDRAW ProgIDs actually registered on this Windows host.
+pub fn registered_coreldraw_progids() -> Vec<String> {
+    candidate_coreldraw_progids()
+        .into_iter()
+        .filter(|pid| progid_clsid(pid).is_ok())
+        .collect()
+}
+
+fn attach_coreldraw_active() -> Result<(String, IDispatch), AdapterError> {
+    let registered = registered_coreldraw_progids();
+    if registered.is_empty() {
+        return Err(AdapterError::Unavailable(format!(
+            "CorelDRAW COM ProgID is not registered (probed {CORELDRAW_PROGID} and .{MAX_VERSIONED_PROGID}..=.{MIN_VERSIONED_PROGID})"
+        )));
+    }
+
+    let mut last_err = String::new();
+    for pid in &registered {
+        match attach_active_dispatch(pid) {
+            Ok(disp) => return Ok((pid.clone(), disp)),
+            Err(e) => {
+                last_err = e.to_string();
+            }
+        }
+    }
+
+    Err(AdapterError::Unavailable(format!(
+        "CorelDRAW is installed (registered ProgIDs: {registered:?}), but no running interactive GUI instance is exposed in Windows ROT ({last_err}). Note: CorelDRAW 2026+ may not register its interactive GUI session in ROT (and CoCreateInstance would spawn a separate invisible empty instance with 0 documents); use UIA/Vision/Rhai tools to drive the visible CorelDRAW window."
+    )))
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct CorelDrawComAdapter {
@@ -42,7 +88,7 @@ impl AppAdapter for CorelDrawComAdapter {
     }
 
     fn is_available(&self) -> bool {
-        progid_clsid(CORELDRAW_PROGID).is_ok()
+        !registered_coreldraw_progids().is_empty()
     }
 
     fn run_script(&self, script: &str) -> Result<String, AdapterError> {
@@ -62,7 +108,7 @@ impl AppAdapter for CorelDrawComAdapter {
         }
 
         run_on_sta_with_timeout("win-cu-cdr-sta", self.timeout, move || {
-            let app = attach_active_dispatch(CORELDRAW_PROGID)?;
+            let (_progid, app) = attach_coreldraw_active()?;
             let out = match cmd.as_str() {
                 "version" => {
                     let v = get_dispatch_property(&app, "Version")?;
@@ -107,5 +153,17 @@ mod tests {
             cdr.run_script("bad_cmd").unwrap_err(),
             AdapterError::InvalidInput(_)
         ));
+    }
+
+    #[test]
+    fn coreldraw_progid_candidates_include_unversioned_and_v27() {
+        let candidates = candidate_coreldraw_progids();
+        assert_eq!(
+            candidates.first().map(String::as_str),
+            Some("CorelDRAW.Application")
+        );
+        assert!(candidates.iter().any(|p| p == "CorelDRAW.Application.27"));
+        assert!(candidates.iter().any(|p| p == "CorelDRAW.Application.26"));
+        assert!(candidates.iter().any(|p| p == "CorelDRAW.Application.25"));
     }
 }

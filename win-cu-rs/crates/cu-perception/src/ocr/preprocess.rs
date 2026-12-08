@@ -27,19 +27,23 @@ pub fn frame_to_rgba(frame: &RawFrame) -> RgbaImage {
     img
 }
 
-/// Compute WinRT-safe upscale factor (2.0x for <=1100px, 1.5x for <=2200px, capped at 3200px).
+/// Compute WinRT-safe upscale factor (2.5x for narrow small-font UI strips, 2.0x for <=1400px,
+/// 1.5x for <=2400px, capped at 4096px — within WinRT `OcrEngine::MaxImageDimension`).
 pub fn compute_upscale_factor(width: u32, height: u32, requested: Option<f32>) -> f32 {
     let max_side = width.max(height).max(1) as f32;
+    let min_side = width.min(height).max(1) as f32;
     let mut scale = requested.unwrap_or_else(|| {
-        if max_side <= 1100.0 {
+        if min_side <= 120.0 && max_side <= 1600.0 {
+            2.5
+        } else if max_side <= 1400.0 {
             2.0
-        } else if max_side <= 2200.0 {
+        } else if max_side <= 2400.0 {
             1.5
         } else {
             1.0
         }
     });
-    const MAX_ALLOWED: f32 = 3200.0;
+    const MAX_ALLOWED: f32 = 4096.0;
     if max_side * scale > MAX_ALLOWED {
         scale = (MAX_ALLOWED / max_side).max(1.0);
     }

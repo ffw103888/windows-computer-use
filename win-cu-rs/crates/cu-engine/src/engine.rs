@@ -25,7 +25,7 @@ use cu_core::window::WindowManager;
 
 use crate::txn::ActionTxnSupervisor;
 
-use cu_perception::ocr::preprocess::frame_to_rgba;
+use cu_perception::ocr::preprocess::{frame_to_rgba, split_2x2_tiles};
 use cu_perception::ocr::{filter_text_matches, OcrEngine, WinRtOcr};
 use cu_perception::types::{IconMatch, MatchSource, TextMatch, UIElement};
 use cu_perception::uia::{AdaptiveUiaCache, ScanConfig, UiaScanner, WinUiaScanner};
@@ -35,7 +35,7 @@ use cu_perception::vision::{
 };
 
 use cu_sandbox::api::{
-    ActionOptions, ActionReport, CuaApi, Observation, PixelDiffSummary, WindowSummary,
+    ActionOptions, ActionReport, ClearMode, CuaApi, Observation, PixelDiffSummary, WindowSummary,
 };
 use cu_sandbox::error::{SandboxError, SandboxResult};
 
@@ -72,8 +72,13 @@ pub fn parse_vk(token: &str) -> Option<u16> {
         "up" => Some(0x26),
         "right" => Some(0x27),
         "down" => Some(0x28),
+        "printscreen" | "prtsc" => Some(0x2C),
+        "insert" | "ins" => Some(0x2D),
         "delete" | "del" => Some(0x2E),
         "win" | "lwin" => Some(0x5B),
+        "rshift" => Some(0xA1),
+        "rctrl" => Some(0xA3),
+        "ralt" => Some(0xA5),
         "f1" => Some(0x70),
         "f2" => Some(0x71),
         "f3" => Some(0x72),
@@ -446,13 +451,28 @@ impl DesktopEngine {
         &self,
         text: &str,
         clear_first: bool,
+        clear_mode: ClearMode,
         press_enter: bool,
     ) -> SandboxResult<()> {
         self.guard
             .run_guarded(|g| {
                 if clear_first {
-                    keyboard::hotkey(&[keyboard::vk::CTRL, keyboard::vk::KEY_A], g)?;
-                    keyboard::hotkey(&[keyboard::vk::BACKSPACE], g)?;
+                    match clear_mode {
+                        ClearMode::CtrlA => {
+                            keyboard::hotkey(&[keyboard::vk::CTRL, keyboard::vk::KEY_A], g)?;
+                            keyboard::hotkey(&[keyboard::vk::BACKSPACE], g)?;
+                        }
+                        ClearMode::HomeShiftEnd => {
+                            // Safely clears only the focused single-line input box (e.g. CorelDRAW
+                            // property bar X/Y/W/H) without firing global canvas `Ctrl+A`.
+                            keyboard::hotkey(&[keyboard::vk::END], g)?;
+                            keyboard::hotkey(&[keyboard::vk::SHIFT, keyboard::vk::HOME], g)?;
+                            keyboard::hotkey(&[keyboard::vk::BACKSPACE], g)?;
+                            keyboard::hotkey(&[keyboard::vk::HOME], g)?;
+                            keyboard::hotkey(&[keyboard::vk::SHIFT, keyboard::vk::END], g)?;
+                            keyboard::hotkey(&[keyboard::vk::BACKSPACE], g)?;
+                        }
+                    }
                 }
                 if text.len() > 40 || text.contains('\n') {
                     clipboard::type_via_clipboard(text, g)?;
@@ -593,6 +613,21 @@ impl DesktopEngine {
             // allocating a fresh OcrEngine per miss.
             if let Ok(lines) = ocr.recognize_with_options(&frame, true, Some(2.5)) {
                 let hits = filter_text_matches(&lines, query, fuzzy);
+                if !hits.is_empty() {
+                    return Ok(hits);
+                }
+            }
+            // High-resolution / ultrawide fallback (e.g. 3440x1393 at 100% DPI): split into
+            // 2x2 overlapping tiles so each quadrant stays small enough for genuine 2.0x Lanczos
+            // upscaling, recovering small CJK menus and page tabs ("页 1", "文件", "编辑").
+            if frame.width >= 2000 || frame.height >= 1400 {
+                let mut tiled_lines = Vec::new();
+                for tile in split_2x2_tiles(&frame, 64) {
+                    if let Ok(lines) = ocr.recognize_with_options(&tile, true, Some(2.0)) {
+                        tiled_lines.extend(lines);
+                    }
+                }
+                let hits = filter_text_matches(&tiled_lines, query, fuzzy);
                 if !hits.is_empty() {
                     return Ok(hits);
                 }
@@ -895,21 +930,37 @@ impl CuaApi for DesktopEngine {
             }
         }
         // Pre-click TOCTOU check: verify the top-level window under `px` has not been replaced
-        // by an unexpected dialog/window since `target_hwnd` was focused.
+        // by an unexpected dialog/window since `target_hwnd` was focused. Same-process owned
+        // modals/popups of `expected_hwnd` (e.g. Import / Font Substitution dialogs) are allowed
+        // when `options.allow_owned_modal` is true (default).
         if let Some(expected_hwnd) = *self.target_hwnd.lock() {
             if let Some(actual_root) = self.window_mgr.root_window_at_point(px) {
                 if actual_root != expected_hwnd {
-                    self.audit.record(
-                        "TOCTOU_WINDOW_CHANGED",
-                        "High",
-                        "click",
-                        actual_root,
-                        format!("expected_hwnd={expected_hwnd} actual_root={actual_root}"),
-                    );
-                    return Err(SandboxError::Api(format!(
-                        "TOCTOU_WINDOW_CHANGED: point ({},{}) now hits hwnd={actual_root} instead of target hwnd={expected_hwnd}",
-                        px.x, px.y
-                    )));
+                    if options.allow_owned_modal
+                        && self
+                            .window_mgr
+                            .is_owned_modal_of(actual_root, expected_hwnd)
+                    {
+                        self.audit.record(
+                            "TOCTOU_OWNED_MODAL_ALLOWED",
+                            "Low",
+                            "click",
+                            actual_root,
+                            format!("expected_hwnd={expected_hwnd} owned_modal={actual_root}"),
+                        );
+                    } else {
+                        self.audit.record(
+                            "TOCTOU_WINDOW_CHANGED",
+                            "High",
+                            "click",
+                            actual_root,
+                            format!("expected_hwnd={expected_hwnd} actual_root={actual_root}"),
+                        );
+                        return Err(SandboxError::Api(format!(
+                            "TOCTOU_WINDOW_CHANGED: point ({},{}) now hits hwnd={actual_root} instead of target hwnd={expected_hwnd}",
+                            px.x, px.y
+                        )));
+                    }
                 }
             }
         }
@@ -988,6 +1039,7 @@ impl CuaApi for DesktopEngine {
                     "text": text,
                     "text_chars": char_count,
                     "clear_first": clear_first,
+                    "clear_mode": options.clear_mode,
                     "press_enter": press_enter,
                     "target_rect": rect_array(verify_roi),
                     "win32_input_sent": false
@@ -1013,7 +1065,7 @@ impl CuaApi for DesktopEngine {
             )));
         }
 
-        let act = || self.execute_type_text(text, clear_first, press_enter);
+        let act = || self.execute_type_text(text, clear_first, options.clear_mode, press_enter);
         if !options.verify {
             act()?;
             return Ok(ActionReport::executed(summary));
@@ -1051,12 +1103,25 @@ impl CuaApi for DesktopEngine {
         let vks = parse_hotkey(keys)?;
         let summary = format!("Hotkey sent: {keys}");
         if options.dry_run {
+            let specs: Vec<_> = vks
+                .iter()
+                .map(|&vk| {
+                    let (hw_vk, scan, extended) = keyboard::key_event_spec(vk);
+                    json!({
+                        "vk": format!("0x{vk:02X}"),
+                        "hw_vk": format!("0x{hw_vk:02X}"),
+                        "scan_code": format!("0x{scan:02X}"),
+                        "extended": extended
+                    })
+                })
+                .collect();
             return Ok(ActionReport::dry_run(
                 format!("DRY_RUN preview: {summary}"),
                 json!({
                     "action": "desktop_hotkey",
                     "keys": keys,
                     "vk_codes": vks.iter().map(|vk| format!("0x{vk:02X}")).collect::<Vec<_>>(),
+                    "key_specs": specs,
                     "win32_input_sent": false
                 }),
             ));
@@ -1080,39 +1145,78 @@ impl CuaApi for DesktopEngine {
             )));
         }
 
-        let txn_req = crate::txn::TxnRequest {
-            request_id: format!("hotkey-{}", self.frame_seq.load(Ordering::Relaxed)),
-            step_index: 0,
-            action_hash: cu_core::safety::action_fingerprint("hotkey", keys, fg_hwnd),
-            precondition_hash: format!("hwnd:{fg_hwnd}:proc:{fg_proc}"),
-            target_hwnd: fg_hwnd,
-            channel: cu_core::journal::Channel::InProcess,
-            risk: cu_core::safety::RiskLevel::High,
-            deadline_ms: 3000,
-            redacted_summary: format!("hotkey({keys})"),
-        };
-        let mut exec_err: Option<SandboxError> = None;
-        let outcome = self.txn.execute(txn_req, |_txn_id| {
-            match self.guard.run_guarded(|g| keyboard::hotkey(&vks, g)) {
-                Ok(()) => crate::txn::ChannelExecResult::Executed {
-                    evidence_ids: vec![],
-                    unexpected_modal: None,
-                },
-                Err(e) => {
-                    exec_err = Some(map_err(e));
-                    crate::txn::ChannelExecResult::TransientError {
-                        detail: "hotkey_send_failed".into(),
+        let send_once = || -> SandboxResult<()> {
+            let txn_req = crate::txn::TxnRequest {
+                request_id: format!("hotkey-{}", self.frame_seq.load(Ordering::Relaxed)),
+                step_index: 0,
+                action_hash: cu_core::safety::action_fingerprint("hotkey", keys, fg_hwnd),
+                precondition_hash: format!("hwnd:{fg_hwnd}:proc:{fg_proc}"),
+                target_hwnd: fg_hwnd,
+                channel: cu_core::journal::Channel::InProcess,
+                risk: cu_core::safety::RiskLevel::High,
+                deadline_ms: 3000,
+                redacted_summary: format!("hotkey({keys})"),
+            };
+            let mut exec_err: Option<SandboxError> = None;
+            let outcome = self.txn.execute(txn_req, |_txn_id| {
+                match self.guard.run_guarded(|g| keyboard::hotkey(&vks, g)) {
+                    Ok(()) => crate::txn::ChannelExecResult::Executed {
+                        evidence_ids: vec![],
+                        unexpected_modal: None,
+                    },
+                    Err(e) => {
+                        exec_err = Some(map_err(e));
+                        crate::txn::ChannelExecResult::TransientError {
+                            detail: "hotkey_send_failed".into(),
+                        }
                     }
                 }
+            });
+            if let Some(e) = exec_err {
+                return Err(e);
             }
-        });
-        if let Some(e) = exec_err {
-            return Err(e);
+            if let crate::txn::TxnOutcome::AbortedPrecondition { reason } = outcome {
+                return Err(SandboxError::Api(reason));
+            }
+            Ok(())
+        };
+
+        if !options.verify {
+            send_once()?;
+            return Ok(ActionReport::executed(summary));
         }
-        if let crate::txn::TxnOutcome::AbortedPrecondition { reason } = outcome {
-            return Err(SandboxError::Api(reason));
+
+        let verify_roi = self.active_capture_rect(None);
+        let before = self.capture.lock().capture(verify_roi).map_err(map_err)?;
+        let measure = || {
+            let after = self.capture.lock().capture(verify_roi).map_err(map_err)?;
+            Ok(compute_frame_mad(&before, &after, 120))
+        };
+        let outcome = act_and_verify(
+            send_once,
+            measure,
+            options.max_retries,
+            Duration::from_millis(140),
+        )?;
+        if !outcome.verified {
+            if let Some(target) = *self.target_hwnd.lock() {
+                if let Ok(Some(modal_hwnd)) = self.window_mgr.detect_modal(target) {
+                    return Ok(ActionReport::unexpected_modal(
+                        summary,
+                        modal_hwnd,
+                        outcome.mad_diff,
+                        outcome.attempts,
+                    ));
+                }
+            }
         }
-        Ok(ActionReport::executed(summary))
+        Ok(ActionReport::verification(
+            summary,
+            outcome.verified,
+            outcome.mad_diff,
+            outcome.attempts,
+            outcome.diagnostic,
+        ))
     }
 
     fn drag(

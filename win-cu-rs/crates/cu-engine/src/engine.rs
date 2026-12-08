@@ -489,6 +489,38 @@ impl DesktopEngine {
         region: Option<Rect>,
         fuzzy: bool,
     ) -> SandboxResult<Vec<TextMatch>> {
+        // Auto-scope to active owned modal (#32770 Save/Confirm dialog) first when caller targets
+        // an owner HWND without an explicit region, so `click_text("不保存|Don't Save", hwnd=owner)`
+        // hits the modal's UIA buttons directly instead of missing inside the disabled owner window.
+        if region.is_none() {
+            let modal_owner = explicit_hwnd.or_else(|| {
+                let (fg, _) = self.foreground_policy_context();
+                (fg != 0).then_some(fg)
+            });
+            if let Some(owner) = modal_owner {
+                if let Ok(Some(modal_hwnd)) = self.window_mgr.detect_modal(owner) {
+                    if modal_hwnd != owner {
+                        if let Ok(hits) =
+                            self.find_text_single_target(Some(modal_hwnd), query, None, fuzzy)
+                        {
+                            if !hits.is_empty() {
+                                return Ok(hits);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.find_text_single_target(explicit_hwnd, query, region, fuzzy)
+    }
+
+    fn find_text_single_target(
+        &self,
+        explicit_hwnd: Option<isize>,
+        query: &str,
+        region: Option<Rect>,
+        fuzzy: bool,
+    ) -> SandboxResult<Vec<TextMatch>> {
         let cap_rect = if let Some(r) = region {
             r
         } else if let Some(h) = explicit_hwnd {
@@ -1295,8 +1327,13 @@ impl CuaApi for DesktopEngine {
         self.guard.clear_emergency();
         self.adaptive.clear();
         *self.last_frame.lock() = None;
-        self.last_uia_elements.lock().clear();
-        format!("DesktopEngine reset (released {released} held inputs, adaptive cache cleared).")
+        {
+            let mut elems = self.last_uia_elements.lock();
+            elems.clear();
+            elems.shrink_to_fit();
+        }
+        *self.hud.lock() = None;
+        format!("DesktopEngine reset (released {released} held inputs, adaptive/frame/UIA/HUD buffers reclaimed).")
     }
 }
 

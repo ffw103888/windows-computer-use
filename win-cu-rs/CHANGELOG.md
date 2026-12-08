@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.1.2] - 2026-12-08
+
+Polish release implementing all 4 engineering recommendations from the independent 1,650-call real-machine audit of `v3.1.1`:
+
+### Improved & Fixed
+
+- **Photoshop Fast `Unavailable` Path (<15ms vs 30s timeout)**: `PhotoshopComAdapter` now attaches to running `Photoshop.Application` instances in ROT first and fails fast with `AdapterError::Unavailable` when Photoshop is not running, instead of cold-launching Photoshop for 30s on every probe. Pass `launch_if_closed: true` on `desktop_app_script` to explicitly opt into COM cold launch.
+- **Automatic `#32770` Owned Modal Scoping for `find_text` / `click_text`**: When `region` is omitted and the target/foreground window owns an active modal dialog (e.g. Notepad's `#32770` Save prompt), `find_text_scoped` automatically scans the modal's UIA tree and per-HWND capture first so `click_text("不保存|Don't Save", hwnd=owner)` hits reliably in milliseconds.
+- **Bounded Soak Memory & `desktop_reset` Reclamation**: Bounded `ActionTxnSupervisor`'s in-memory `seen_keys` (`4,096` FIFO cap) and `frozen_requests` (`1,024` cap) for O(1) long-soak RAM, and enhanced `desktop_reset` to reclaim `last_frame`, shrink `last_uia_elements`, and drop idle HUD handles.
+- **Explicit `OpenInputDesktop` Interactive Session Probe**: Added `cu_core::window::is_input_desktop_accessible()` (`OpenInputDesktop` + `CloseDesktop`), surfaced on `ime_probe` and `record_status`, and checked upfront in `ScreenRecorder::start()` (`INPUT_DESKTOP_UNAVAILABLE`) for clean locked-screen / UAC / disconnected-RDP diagnostics.
+
 ## [3.1.1] - 2026-12-08
 
 Hardening & bug-fix release addressing **8 real-machine defects** uncovered during multi-app, long-duration stress testing across Windows 11 Calculator, Paint, Settings, Adobe Photoshop 2026 (`27.10.0`), WPS/Excel/Word/CorelDRAW COM, and 100k-row Office CSV workloads.

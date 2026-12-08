@@ -111,6 +111,8 @@ pub enum WorkerRequest {
         txn_id: u64,
         script: String,
         timeout_ms: u64,
+        #[serde(default)]
+        launch_if_closed: bool,
     },
     Cancel {
         txn_id: u64,
@@ -492,10 +494,23 @@ impl ComWorkerClient {
     /// Execute a COM call with strict `Started` at-most-once receipt and cancellation ladder:
     /// `timeout -> Cancel -> grace -> TerminateJobObject -> KilledAfterStart (UnknownEffect)`.
     pub fn call(&self, txn_id: u64, script: &str, timeout: Duration) -> WorkerCallOutcome {
+        self.call_with_options(txn_id, script, timeout, false)
+    }
+
+    /// Execute a COM call with optional `launch_if_closed` control (default `false` fails fast with
+    /// `Unavailable` in `<15ms` when the target desktop app is not running).
+    pub fn call_with_options(
+        &self,
+        txn_id: u64,
+        script: &str,
+        timeout: Duration,
+        launch_if_closed: bool,
+    ) -> WorkerCallOutcome {
         if let Err(e) = self.send_req(&WorkerRequest::Call {
             txn_id,
             script: script.to_string(),
             timeout_ms: timeout.as_millis() as u64,
+            launch_if_closed,
         }) {
             return WorkerCallOutcome::ChannelDied {
                 txn_id,
@@ -715,6 +730,18 @@ impl ComWorkerManager {
         script: &str,
         timeout: Duration,
     ) -> (WorkerCallOutcome, Option<u32>) {
+        self.call_app_with_options(app, txn_id, script, timeout, false)
+    }
+
+    /// Execute a COM script inside the dedicated Job-Object worker for `app` with `launch_if_closed`.
+    pub fn call_app_with_options(
+        &self,
+        app: ComApp,
+        txn_id: u64,
+        script: &str,
+        timeout: Duration,
+        launch_if_closed: bool,
+    ) -> (WorkerCallOutcome, Option<u32>) {
         self.evict_idle();
         let breaker = self.breaker_for(app);
         if breaker.is_degraded() {
@@ -776,7 +803,9 @@ impl ComWorkerManager {
         };
         let pid = entry.client.pid();
         entry.last_used = Instant::now();
-        let outcome = entry.client.call(txn_id, script, timeout);
+        let outcome = entry
+            .client
+            .call_with_options(txn_id, script, timeout, launch_if_closed);
         entry.last_used = Instant::now();
 
         match &outcome {
@@ -863,6 +892,7 @@ pub fn run_com_worker_loop(app: ComApp, parent_pid: u32, expected_nonce: &str) -
                 txn_id,
                 script,
                 timeout_ms,
+                launch_if_closed,
             } => {
                 // Emit at-most-once Started receipt BEFORE touching COM.
                 emit(&WorkerEvent::Started { txn_id });
@@ -894,6 +924,7 @@ pub fn run_com_worker_loop(app: ComApp, parent_pid: u32, expected_nonce: &str) -
                 let res = match app {
                     ComApp::Photoshop => PhotoshopComAdapter::new()
                         .with_timeout(timeout)
+                        .with_launch_if_closed(launch_if_closed)
                         .run_script(&script),
                     ComApp::CorelDraw => CorelDrawComAdapter::new().run_script(&script),
                     ComApp::Excel => OfficeComAdapter::excel().run_script(&script),

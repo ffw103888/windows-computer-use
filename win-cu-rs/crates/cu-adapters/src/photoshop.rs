@@ -193,10 +193,12 @@ fn photoshop_clsid() -> Result<GUID, AdapterError> {
         })
 }
 
-/// Attach to a running Photoshop COM server when possible, otherwise create it.
+/// Attach to a running Photoshop COM server when possible; only launch a cold Photoshop instance
+/// via `CoCreateInstance` when `launch_if_closed == true` (otherwise fail fast with `Unavailable`
+/// in `<15ms` instead of blocking for 30s on Photoshop's splash screen).
 ///
 /// The caller must keep COM initialized on this thread while the returned object is used.
-fn connect_photoshop_dispatch() -> Result<IDispatch, AdapterError> {
+fn connect_photoshop_dispatch(launch_if_closed: bool) -> Result<IDispatch, AdapterError> {
     let clsid = photoshop_clsid()?;
     unsafe {
         let mut active: Option<windows::core::IUnknown> = None;
@@ -206,6 +208,12 @@ fn connect_photoshop_dispatch() -> Result<IDispatch, AdapterError> {
                     .cast::<IDispatch>()
                     .map_err(|e| com_error("IUnknown::cast<IDispatch>(active Photoshop)", e));
             }
+        }
+
+        if !launch_if_closed {
+            return Err(AdapterError::Unavailable(format!(
+                "no running {PHOTOSHOP_PROGID} instance found in ROT; open Photoshop first or pass launch_if_closed=true"
+            )));
         }
 
         CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER).map_err(|e| {
@@ -286,6 +294,7 @@ fn invoke_do_javascript(app: &IDispatch, script: &str) -> Result<String, Adapter
 pub struct PhotoshopComAdapter {
     pub timeout: Duration,
     pub wrap_history: bool,
+    pub launch_if_closed: bool,
 }
 
 impl Default for PhotoshopComAdapter {
@@ -299,11 +308,17 @@ impl PhotoshopComAdapter {
         Self {
             timeout: DEFAULT_COM_TIMEOUT,
             wrap_history: true,
+            launch_if_closed: false,
         }
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    pub fn with_launch_if_closed(mut self, launch: bool) -> Self {
+        self.launch_if_closed = launch;
         self
     }
 }
@@ -362,6 +377,7 @@ impl Drop for CallCancelScope {
 struct StaJob {
     call_id: u64,
     payload: String,
+    launch_if_closed: bool,
     _temp_file: Option<TempScriptFile>,
     reply: mpsc::Sender<Result<String, AdapterError>>,
 }
@@ -455,7 +471,7 @@ fn spawn_sta_worker() -> Result<Arc<PsStaWorker>, AdapterError> {
                             cancel_flag: Arc::clone(&cancel_flag_w),
                         };
                         let outcome = (|| -> Result<String, AdapterError> {
-                            let app = connect_photoshop_dispatch()?;
+                            let app = connect_photoshop_dispatch(job.launch_if_closed)?;
                             let _cancel_scope = CallCancelScope::enter();
                             let out = invoke_do_javascript(&app, &job.payload);
                             drop(app);
@@ -554,6 +570,7 @@ impl AppAdapter for PhotoshopComAdapter {
         let job = StaJob {
             call_id,
             payload,
+            launch_if_closed: self.launch_if_closed,
             _temp_file: temp_file,
             reply: reply_tx,
         };

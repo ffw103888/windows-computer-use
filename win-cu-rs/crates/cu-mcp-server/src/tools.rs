@@ -373,6 +373,7 @@ pub fn list_tools() -> Vec<Value> {
                 "app": { "type": "string", "enum": ["photoshop", "coreldraw", "excel", "word"] },
                 "script": { "type": "string" },
                 "dry_run": { "type": "boolean", "default": false },
+                "launch_if_closed": { "type": "boolean", "default": false, "description": "If false (default), fails fast with Unavailable (<15ms) when Photoshop is not already running; set true to cold-launch via COM." },
                 "timeout_ms": { "type": "integer", "description": "Optional wall-clock timeout in ms (500..120000; default 30000 for photoshop, 15000 for others)." }
             }),
             &["app", "script"],
@@ -1021,6 +1022,7 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 .and_then(|v| v.as_u64())
                 .unwrap_or(default_timeout_ms)
                 .clamp(500, 120_000);
+            let launch_if_closed = bool_arg(args, "launch_if_closed", false);
             let use_worker =
                 !bool_arg(args, "in_process", false) && current_exe_supports_com_worker();
             let channel = match com_app {
@@ -1053,11 +1055,12 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 },
                 |txn_id| {
                     if use_worker {
-                        let (w_out, pid) = com_worker_manager().call_app(
+                        let (w_out, pid) = com_worker_manager().call_app_with_options(
                             com_app,
                             txn_id,
                             script,
                             std::time::Duration::from_millis(timeout_ms),
+                            launch_if_closed,
                         );
                         worker_pid = pid;
                         match w_out {
@@ -1103,7 +1106,11 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                         }
                     } else {
                         let adapter: Box<dyn AppAdapter> = match com_app {
-                            ComApp::Photoshop => Box::new(PhotoshopComAdapter::new()),
+                            ComApp::Photoshop => Box::new(
+                                PhotoshopComAdapter::new()
+                                    .with_timeout(std::time::Duration::from_millis(timeout_ms))
+                                    .with_launch_if_closed(launch_if_closed),
+                            ),
                             ComApp::CorelDraw => Box::new(CorelDrawComAdapter::new()),
                             ComApp::Excel => Box::new(OfficeComAdapter::excel()),
                             ComApp::Word => Box::new(OfficeComAdapter::word()),
@@ -1246,6 +1253,7 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                     let body = serde_json::to_string_pretty(&json!({
                         "hwnd": hwnd,
                         "lang_id_hex": format!("0x{lang_id:04X}"),
+                        "input_desktop_accessible": cu_core::window::is_input_desktop_accessible(),
                         "composition": state,
                         "key_guard": guard
                     }))
@@ -1531,7 +1539,14 @@ fn dispatch(name: &str, args: &Value, ctx: &ToolContext) -> Result<Vec<Content>,
                 }
                 "record_status" => {
                     let status = screen_recorder().status();
-                    let body = serde_json::to_string_pretty(&status).map_err(|e| e.to_string())?;
+                    let mut val = serde_json::to_value(&status).map_err(|e| e.to_string())?;
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(
+                            "input_desktop_accessible".to_string(),
+                            json!(cu_core::window::is_input_desktop_accessible()),
+                        );
+                    }
+                    let body = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
                     Ok(vec![Content::text(body)])
                 }
                 "record_stop" => {

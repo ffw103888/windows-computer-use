@@ -455,6 +455,28 @@ impl WindowManager {
     }
 }
 
+/// Explicit Win32 `OpenInputDesktop` interactive session liveness probe (`v3.1.2`).
+/// Returns `false` when the workstation is locked, a UAC Secure Desktop is active, an RDP session
+/// is disconnected, or the process runs in a non-interactive WindowStation.
+pub fn is_input_desktop_accessible() -> bool {
+    use windows::Win32::System::StationsAndDesktops::{
+        CloseDesktop, OpenInputDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS,
+    };
+    unsafe {
+        match OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(0x0001), // DESKTOP_READOBJECTS
+        ) {
+            Ok(hdesk) => {
+                let _ = CloseDesktop(hdesk);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,5 +496,10 @@ mod tests {
     fn detect_modal_zero_cost_invalid_hwnd() {
         let wm = WindowManager::new().unwrap();
         assert_eq!(wm.detect_modal(0).unwrap(), None);
+    }
+
+    #[test]
+    fn input_desktop_probe_never_panics() {
+        let _accessible = is_input_desktop_accessible();
     }
 }

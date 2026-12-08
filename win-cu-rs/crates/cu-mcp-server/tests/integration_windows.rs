@@ -759,7 +759,10 @@ fn v310_automatic_screen_recording_mcp_start_status_stop_roundtrip() {
     );
     if start["result"]["isError"] == true {
         let err_txt = first_text(&start);
-        if err_txt.contains("BitBlt (code 0x6)") || err_txt.contains("code 0x5") {
+        if err_txt.contains("BitBlt (code 0x6)")
+            || err_txt.contains("INPUT_DESKTOP_UNAVAILABLE")
+            || err_txt.contains("code 0x5")
+        {
             let _ = std::fs::remove_dir_all(&dir);
             return;
         }

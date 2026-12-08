@@ -1,4 +1,4 @@
-# `win-cu-rs` v3.1.1 — Native Rust Windows Desktop & Cross-App Workflow MCP OS
+# `win-cu-rs` v3.1.2 — Native Rust Windows Desktop & Cross-App Workflow MCP OS
 
 ![win-cu-rs v3.1.0 Live Desktop Automation & Screen Recording](https://github.com/ffw103888/windows-computer-use/releases/download/v3.1.0/win-cu-rs-v3.1.0-live-desktop-demo.webp)
 

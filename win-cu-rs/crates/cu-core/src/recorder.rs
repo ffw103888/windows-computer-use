@@ -316,6 +316,12 @@ impl ScreenRecorder {
 
     pub fn start(&self, cfg: RecordingConfig) -> Result<RecordingStatus, String> {
         check_recording_privacy(&cfg.source, cfg.allow_sensitive_screen)?;
+        if !crate::window::is_input_desktop_accessible() {
+            return Err(
+                "INPUT_DESKTOP_UNAVAILABLE: interactive Windows desktop is locked, UAC secure desktop, or non-interactive session"
+                    .into(),
+            );
+        }
         let mut guard = self.active.lock();
         if guard.is_some() {
             return Err(
@@ -714,7 +720,11 @@ mod tests {
                 assert!(rep.frames_written >= 3);
                 assert!(rep.mp4_bytes > 1024);
             }
-            Err(e) if e.contains("BitBlt (code 0x6)") || e.contains("code 0x5") => {
+            Err(e)
+                if e.contains("BitBlt (code 0x6)")
+                    || e.contains("INPUT_DESKTOP_UNAVAILABLE")
+                    || e.contains("code 0x5") =>
+            {
                 println!("Skipping live screen grab in non-interactive/sandboxed session: {e}");
             }
             Err(e) => panic!("unexpected ScreenRecorder::start error: {e}"),

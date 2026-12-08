@@ -2,9 +2,12 @@
 //! 4-tuple idempotency, negative postcondition checks, `AuditLog` bidirectional hash linking,
 //! and strict `UnknownEffect` freeze semantics.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+const MAX_SEEN_KEYS: usize = 4096;
+const MAX_FROZEN_REQUESTS: usize = 1024;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -132,7 +135,9 @@ pub struct ActionTxnSupervisor {
     audit: Arc<AuditLog>,
     next_txn_id: AtomicU64,
     seen_keys: Mutex<HashSet<IdempotencyKey>>,
+    seen_order: Mutex<VecDeque<IdempotencyKey>>,
     frozen_requests: Mutex<HashSet<String>>,
+    frozen_order: Mutex<VecDeque<String>>,
 }
 
 impl ActionTxnSupervisor {
@@ -142,7 +147,35 @@ impl ActionTxnSupervisor {
             audit,
             next_txn_id: AtomicU64::new(1),
             seen_keys: Mutex::new(HashSet::new()),
+            seen_order: Mutex::new(VecDeque::new()),
             frozen_requests: Mutex::new(HashSet::new()),
+            frozen_order: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn record_seen_key(&self, key: IdempotencyKey) {
+        let mut set = self.seen_keys.lock();
+        let mut order = self.seen_order.lock();
+        if set.insert(key.clone()) {
+            order.push_back(key);
+            while order.len() > MAX_SEEN_KEYS {
+                if let Some(old) = order.pop_front() {
+                    set.remove(&old);
+                }
+            }
+        }
+    }
+
+    fn record_frozen_request(&self, req_id: String) {
+        let mut set = self.frozen_requests.lock();
+        let mut order = self.frozen_order.lock();
+        if set.insert(req_id.clone()) {
+            order.push_back(req_id);
+            while order.len() > MAX_FROZEN_REQUESTS {
+                if let Some(old) = order.pop_front() {
+                    set.remove(&old);
+                }
+            }
         }
     }
 
@@ -170,9 +203,8 @@ impl ActionTxnSupervisor {
         self.next_txn_id.fetch_max(max_id + 1, Ordering::SeqCst);
 
         let uncommitted = WalJournal::uncommitted_intents(&records);
-        let mut frozen = self.frozen_requests.lock();
         for (req_id, txn_id) in &uncommitted {
-            frozen.insert(req_id.clone());
+            self.record_frozen_request(req_id.clone());
             let audit_entry = self.audit.record(
                 "RECOVERED_UNKNOWN_EFFECT",
                 "High",
@@ -195,7 +227,7 @@ impl ActionTxnSupervisor {
     }
 
     pub fn freeze_request(&self, request_id: &str) {
-        self.frozen_requests.lock().insert(request_id.to_string());
+        self.record_frozen_request(request_id.to_string());
     }
 
     /// Execute a side effect through the strict 2-phase WAL transaction protocol:
@@ -257,7 +289,7 @@ impl ActionTxnSupervisor {
                 evidence_ids,
                 unexpected_modal: None,
             } => {
-                self.seen_keys.lock().insert(idem_key);
+                self.record_seen_key(idem_key);
                 let audit_entry = self.audit.record(
                     "TXN_COMMITTED",
                     format!("{:?}", req.risk),

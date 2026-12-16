@@ -825,13 +825,186 @@ class TestV05GeneralCapabilities(unittest.TestCase):
                 self.assertEqual(click_mock.call_args.args[:2], matched.screen_center)
 
             # Verify inspect() formats IconMatch cleanly inside desktop_run_code
-            r = rt.run(
-                "from win_cu.models import IconMatch, Rect\n"
-                "m = IconMatch(score=0.96, rect=Rect(10, 20, 34, 44), norm_center=(100, 200), template_path='play.png')\n"
-                "inspect([m])"
+            from win_cu.models import IconMatch
+
+            rt._ns["m"] = IconMatch(
+                score=0.96,
+                rect=Rect(10, 20, 34, 44),
+                norm_center=(100, 200),
+                template_path="play.png",
             )
+            r = rt.run("inspect([m])")
             self.assertTrue(r.ok, r.error)
             self.assertTrue(any("<ICON>" in t and "play.png" in t for t in r.inspected_texts))
+
+
+class TestDesktopRunCodeSandbox(unittest.TestCase):
+    def test_sandbox_rejects_imports_open_path_and_dunder_escapes(self) -> None:
+        eng = DesktopEngine()
+        rt = code_runtime.PersistentCodeRuntime(eng)
+
+        self.assertFalse(rt.allow_unsandboxed)
+        self.assertNotIn("Path", rt._ns)
+        self.assertNotIn("__import__", rt._ns["__builtins__"])
+        self.assertNotIn("open", rt._ns["__builtins__"])
+        self.assertNotIn("eval", rt._ns["__builtins__"])
+        self.assertNotIn("exec", rt._ns["__builtins__"])
+
+        disallowed_snippets = [
+            "import os",
+            "from os import system",
+            "__import__('os').system('echo pwned')",
+            "open('/etc/passwd')",
+            "Path('.')",
+            "eval('1+1')",
+            "exec('x=1')",
+            "compile('1+1', '<x>', 'eval')",
+            "().__class__.__bases__[0].__subclasses__()",
+            "cua.__class__",
+            "cua._engine",
+            "cua.demo._engine",
+            "getattr(cua, '__class__')",
+            "getattr(cua, '_engine')",
+            "'{0.__class__}'.format(1)",
+            "'{x.__class__}'.format_map({'x': 1})",
+            "f'{(1).__class__}'",
+            "class Evil: pass",
+            "cua.click = lambda *a, **k: None",
+            "b = __builtins__\nprint(b)",
+        ]
+        for snippet in disallowed_snippets:
+            with self.subTest(snippet=snippet):
+                res = rt.run(snippet)
+                self.assertFalse(res.ok, f"Expected sandbox rejection for: {snippet}")
+                self.assertIsNotNone(res.error)
+
+    def test_inert_sandbox_probe_fails_closed_in_desktop_run_code(self) -> None:
+        inert_probe = (
+            "b = __builtins__\n"
+            "has_import = ('__import__' in b) if isinstance(b, dict) else hasattr(b, '__import__')\n"
+            "print('MARKER_SANDBOX_CHECK', has_import, 'Path' in globals())\n"
+        )
+        blocks = mcp_server.desktop_run_code(code=inert_probe)
+        combined = "\n".join(getattr(b, "text", "") for b in blocks)
+        self.assertNotIn("MARKER_SANDBOX_CHECK True", combined)
+        self.assertIn("[ERROR]", combined)
+
+    def test_sandbox_preserves_normal_workflows_and_helpers(self) -> None:
+        eng = DesktopEngine()
+        rt = code_runtime.PersistentCodeRuntime(eng)
+
+        r1 = rt.run(
+            "items = [1, 2, 3, 4]\n"
+            "def sq(n, mult=1):\n"
+            "    return n * n * mult\n"
+            "squares = [sq(i) for i in items if i % 2 == 0]\n"
+            "payload = json.loads(json.dumps({'squares': squares}))\n"
+            "m = re.search(r'(\\d+)', 'step 42 done')\n"
+            "t = time.perf_counter()\n"
+            "msg = f'found={m.group(1)} sum={sum(payload[\"squares\"])}'\n"
+            "inspect(msg)\n"
+            "msg"
+        )
+        self.assertTrue(r1.ok, r1.error)
+        self.assertEqual(r1.inspected_texts, ["found=42 sum=20"])
+        self.assertIn("found=42 sum=20", r1.stdout)
+
+        # Variables and functions persist across calls; Path is absent from globals()
+        r2 = rt.run("sq(5, mult=2) + len(items) if 'Path' not in globals() else -1")
+        self.assertTrue(r2.ok, r2.error)
+        self.assertIn("54", r2.stdout)
+
+        # Safe str.format still works for normal fields
+        r3 = rt.run("'{0}: {val}'.format('ok', val=123)")
+        self.assertTrue(r3.ok, r3.error)
+        self.assertIn("ok: 123", r3.stdout)
+
+    def test_sandbox_enforces_limits_timeout_and_releases_held_inputs(self) -> None:
+        from unittest import mock
+
+        eng = DesktopEngine()
+
+        # 1. Operation limit + cannot be swallowed by user try/except Exception
+        rt_ops = code_runtime.PersistentCodeRuntime(eng, max_operations=200)
+        with mock.patch("win_cu.input_driver.release_all_held_inputs", return_value=["shift"]) as rel_mock:
+            res_ops = rt_ops.run("try:\n    while True:\n        pass\nexcept Exception:\n    pass")
+            self.assertFalse(res_ops.ok)
+            self.assertIn("SandboxLimitError", res_ops.error or "")
+            self.assertEqual(res_ops.released_on_error, ["shift"])
+            rel_mock.assert_called_once()
+
+        # 2. Call depth limit
+        rt_depth = code_runtime.PersistentCodeRuntime(eng, max_call_levels=8)
+        res_depth = rt_depth.run("def f(n):\n    return f(n + 1)\nf(0)")
+        self.assertFalse(res_depth.ok)
+        self.assertIn("SandboxLimitError", res_depth.error or "")
+
+        # 3. Wall-clock timeout (including time.sleep) releases held inputs
+        rt_timeout = code_runtime.PersistentCodeRuntime(eng, timeout_s=0.05)
+        with (
+            mock.patch("win_cu.input_driver.check_safety_guard"),
+            mock.patch("win_cu.input_driver.release_all_held_inputs", return_value=["ctrl"]) as rel_mock,
+        ):
+            res_to = rt_timeout.run("time.sleep(2.0)")
+            self.assertFalse(res_to.ok)
+            self.assertIn("SandboxTimeoutError", res_to.error or "")
+            self.assertEqual(res_to.released_on_error, ["ctrl"])
+            rel_mock.assert_called_once()
+
+        # 4. Sandbox rejection also releases held inputs
+        with mock.patch("win_cu.input_driver.release_all_held_inputs", return_value=["left"]) as rel_mock:
+            res_rej = rt_ops.run("import os")
+            self.assertFalse(res_rej.ok)
+            self.assertEqual(res_rej.released_on_error, ["left"])
+            rel_mock.assert_called_once()
+
+    def test_sandbox_cua_facade_honors_allowed_processes_and_safety_guard(self) -> None:
+        from unittest import mock
+        from win_cu.models import WindowInfo
+
+        eng = DesktopEngine()
+        eng.allowed_processes = {"notepad.exe"}
+        rt = code_runtime.PersistentCodeRuntime(eng)
+
+        other_win = WindowInfo(
+            hwnd=9999,
+            pid=1234,
+            process_name="powershell.exe",
+            title="PowerShell",
+            class_name="ConsoleWindowClass",
+            rect=Rect(0, 0, 800, 600),
+            is_minimized=False,
+            is_maximized=False,
+            is_foreground=True,
+            is_elevated=False,
+        )
+        with (
+            mock.patch("win_cu.input_driver.check_safety_guard") as guard_mock,
+            mock.patch("win_cu.win32_api.get_foreground_window_info", return_value=other_win),
+            mock.patch("win_cu.input_driver.release_all_held_inputs", return_value=[]),
+        ):
+            res = rt.run("cua.click_px(100, 100)")
+            self.assertFalse(res.ok)
+            self.assertIn("PermissionError", res.error or "")
+            self.assertIn("powershell.exe", res.error or "")
+            guard_mock.assert_called()
+
+    def test_unsandboxed_opt_in_is_explicit_only(self) -> None:
+        from unittest import mock
+
+        with mock.patch.dict("os.environ", {}, clear=False):
+            import os
+            os.environ.pop("WIN_CU_ALLOW_UNSANDBOXED_CODE", None)
+            self.assertFalse(mcp_server._is_unsandboxed_code_enabled())
+        with mock.patch.dict("os.environ", {"WIN_CU_ALLOW_UNSANDBOXED_CODE": "1"}):
+            self.assertTrue(mcp_server._is_unsandboxed_code_enabled())
+
+        eng = DesktopEngine()
+        rt_unrestricted = code_runtime.PersistentCodeRuntime(eng, allow_unsandboxed=True)
+        self.assertTrue(rt_unrestricted.allow_unsandboxed)
+        res = rt_unrestricted.run("import math\nmath.factorial(5)")
+        self.assertTrue(res.ok, res.error)
+        self.assertIn("120", res.stdout)
 
 
 if __name__ == "__main__":

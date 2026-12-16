@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import time
 from typing import Any
 
@@ -28,8 +29,20 @@ mcp = MCPServer(
     ),
 )
 
+def _is_unsandboxed_code_enabled() -> bool:
+    """Explicit local opt-in for unrestricted Python in `desktop_run_code` (OFF by default)."""
+    return os.environ.get("WIN_CU_ALLOW_UNSANDBOXED_CODE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
 _engine = DesktopEngine()
-_runtime = PersistentCodeRuntime(_engine)
+_runtime = PersistentCodeRuntime(
+    _engine,
+    allow_unsandboxed=_is_unsandboxed_code_enabled(),
+)
 
 
 def _obs_to_blocks(
@@ -582,7 +595,12 @@ def desktop_run_code(
     code: str = "",
     get_api_reference: bool = False,
 ) -> list[TextContent | ImageContent]:
-    """Run persistent Python code with the pre-loaded `cua` desktop automation object (DeepSeek-style PTC).
+    """Run persistent sandboxed Python code with the pre-loaded `cua` desktop automation object (DeepSeek-style PTC).
+
+    Executes inside a capability-restricted sandbox by default (no imports, file I/O, `Path`,
+    `exec`/`eval`, or private/dunder attribute access; bounded by operation, call-depth, and
+    wall-clock limits). Set `WIN_CU_ALLOW_UNSANDBOXED_CODE=1` in the local server environment
+    only if unrestricted local Python execution is explicitly desired.
 
     Keeps variables and window state alive across calls so multi-step loops, conditionals, waits,
     and UIA/OCR filtering run in ONE single turn instead of 10-20 LLM round-trips.
